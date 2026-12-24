@@ -1,18 +1,18 @@
 # Planner
 
-A personal and business planner for one person: to-dos, calendar, goals, habits, health, journal, money and clients in one place. It works for any year and rolls over by itself each January.
+A personal and business planner: to-dos, calendar, goals, habits, health, journal, money and clients in one place. It works for any year and rolls over by itself each January. Hosted, people sign in with Google and each account gets its own private planner.
 
 The project has two halves, each in its own folder:
 
 | Folder | What it is | Language |
 |---|---|---|
 | [`frontend/`](frontend) | Everything you see and click | React and TypeScript, built with Vite |
-| [`backend/`](backend) | Stores the data and checks the login | Python (standard library), with SQLite on your own computer or Postgres when hosted |
+| [`backend/`](backend) | Stores the data, signs people in, and keeps each account's data apart | Python (standard library), with SQLite on your own computer or Postgres when hosted |
 
 It runs two ways from the same code:
 
 - **On your own computer.** Data is a single SQLite file; no login.
-- **Hosted on Vercel.** Reachable from your phone and laptop, behind a password, with data in Postgres (Neon).
+- **Hosted on Vercel.** Reachable from your phone and laptop, with data in Postgres (Neon). People sign in with Google, and each Google account has its own planner. A single password can be used instead of, or as well as, Google.
 
 ## Run it on your computer
 
@@ -54,29 +54,53 @@ Commands to run inside `frontend/`:
 1. **Push this repo to GitHub.**
 2. **Import it in Vercel.** Add New → Project → choose the repo. Leave the settings as they are; `vercel.json` tells Vercel how to build `frontend/` and where the backend is.
 3. **Add a database.** In the project's Storage tab, create a Neon Postgres database and connect it to the project. This adds the `DATABASE_URL` setting for you. Pick a region close to you.
-4. **Set your password.** In Settings → Environment Variables add `PLANNER_PASSWORD` with a long password (16 characters or more). The code is public, so this password is the only lock.
-5. **Deploy**, or Redeploy if the first deploy ran before steps 3 and 4.
-6. **Open the site and log in.** The tables are created on first use.
+4. **Choose how people sign in** (next section) and add those settings under Settings → Environment Variables.
+5. **Deploy**, or Redeploy if the first deploy ran before steps 3 and 4. Environment variables only take effect on a new deployment.
+6. **Open the site and sign in.** The tables are created on first use.
 
-Until `PLANNER_PASSWORD` and the database are both set, the hosted site refuses every request and tells you which step is missing.
+Until a sign-in method and the database are both set, the hosted site refuses every request and tells you which step is missing.
 
-Optional:
+Optional: set the project's Function Region (Settings → Functions) to the same area as the database. **Settings → Speed** inside the planner shows whether they match and which region to pick.
 
-- `SESSION_SECRET`: a long random string for signing login cookies. If left out, one is derived from the password.
-- Set the project's Function Region (Settings → Functions) to the same area as the database. **Settings → Speed** inside the planner shows whether they match and which region to pick.
+### Sign-in
+
+| Setting | What it does |
+|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Turns on **Continue with Google**. Every Google account that signs in gets its own planner |
+| `OWNER_EMAIL` | The Google address that owns the planner already in the database (the one from before accounts, or the one the password opens) |
+| `SESSION_SECRET` | A long random string that signs login cookies. Recommended. Changing it logs everyone out |
+| `ALLOWED_EMAILS` | Optional guest list, separated by commas. If set, only these addresses and `OWNER_EMAIL` can sign in |
+| `PLANNER_PASSWORD` | A password that opens the owner's planner. Use it alone for a one-person site, or alongside Google as a second way in |
+
+To get the two Google values (free, no billing account needed):
+
+1. At [console.cloud.google.com](https://console.cloud.google.com) create a project, then open **Google Auth Platform**.
+2. **Branding:** give the app a name and your support email. **Audience:** choose External.
+3. **Clients → Create client → Web application.** Under *Authorized redirect URIs* add your site's address followed by `/api/auth/google/callback`, for example `https://your-site.vercel.app/api/auth/google/callback`. It must match exactly. Add `http://127.0.0.1:2027/api/auth/google/callback` too if you want Google sign-in on your computer.
+4. Copy the Client ID and Client secret into Vercel. The secret is shown only once.
+5. **Audience → Publish app** when you are ready for other people. Until then only the test users you list can sign in.
+
+Sign-in only works at the address you registered in step 3. Vercel's preview deployments have other addresses, so open the main one.
+
+**Upgrading a site that used only a password.** Deploying this version keeps working with just `PLANNER_PASSWORD`. On first use the database is upgraded in one all-or-nothing step: every existing row is kept, with the same id, under one account, the owner's. Download a backup from Settings first anyway. Then add the Google settings and `OWNER_EMAIL`, redeploy, and sign in with that Google account to find your planner as you left it. Once that works you can delete `PLANNER_PASSWORD`.
+
+While an existing planner has no owner address, Google sign-in is refused with a setup message, so nobody is handed an empty planner by mistake. If `OWNER_EMAIL` was mistyped and your Google account got a new starter planner instead of yours: correct the setting, redeploy, sign in, choose Settings → Account → **Delete account** (this removes only the starter planner), and sign in again.
 
 ### Move your data from your computer to the hosted site
 
 1. On your computer: Settings → **Download backup**.
 2. On the hosted site: Settings → **Restore from file**, and choose that file.
 
-Restoring replaces everything on the site you restore into. A backup that can't be read is rejected and nothing changes.
+A backup holds one account's data, and restoring replaces everything in the account you are signed in to; other accounts are not touched. A backup that can't be read is rejected and nothing changes.
 
 ### Security
 
-- One password; a login lasts 30 days on each device. Changing the password logs every device out.
-- After 8 wrong passwords from one address, logins from it are refused for 15 minutes.
+- Every row in the database carries its owner, and every request is limited to the signed-in account. One account cannot read, change, link to or delete another's data.
+- Google sign-in asks only for your name and email address. The planner never sees a Google password and cannot read anything else in the account.
+- A login lasts 30 days on each device. Settings → Account has **Log out** and, for Google accounts, **Delete account**, which removes the account and everything in it.
+- After 8 wrong passwords from one address, password logins from it are refused for 15 minutes.
 - Secrets live only in Vercel's settings. `.env.example` lists the names; never commit real values.
+- Whoever runs the site can read its database. If you invite other people, tell them that.
 
 ## Getting around quickly
 
@@ -107,7 +131,7 @@ Changes show on screen at once and save in the background; the sidebar says when
 | **Journal** | Daily highlight, gratitude and notes |
 | **Finance (₹)** | Transactions, monthly budgets against actual spending, income against expenses, savings goals |
 | **Business** | Revenue against a yearly target, client pipeline, invoices. Marking an invoice paid records it as income |
-| **Settings** | Appearance (style, menu position, light or dark, spacing), name, planning year, revenue target, speed check, backup and restore |
+| **Settings** | Appearance (style, menu position, light or dark, spacing), name, planning year, revenue target, account, speed check, backup and restore |
 
 ### Looks
 
@@ -145,7 +169,7 @@ planner/
 │       └── looks.css             the other styles, the menu positions and compact spacing
 │
 ├── backend/                  the server
-│   ├── app.py                the whole backend: tables, login, and one handle() function
+│   ├── app.py                the whole backend: tables, accounts, sign-in, and one handle() function
 │   └── server.py             runs it on your computer (serves frontend/dist/, uses SQLite)
 │
 ├── api/index.py              Vercel's entry point: a few lines that pass requests to backend/app.py
@@ -156,6 +180,6 @@ planner/
 
 Three things sit at the top level because Vercel only looks for them there: `api/`, `vercel.json` and `requirements.txt`.
 
-**How a click becomes saved data.** A page in `frontend/src/views/` calls a function in `frontend/src/lib/store.ts`. The store changes the data in memory and the screen redraws at once. It then sends the change to `/api/...` in the background, one request at a time and in order. On your computer `backend/server.py` receives it; on Vercel `api/index.py` does. Both hand it to `handle()` in `backend/app.py`, which checks the login and writes to the database. If a save fails, the planner says so and reloads what the server has.
+**How a click becomes saved data.** A page in `frontend/src/views/` calls a function in `frontend/src/lib/store.ts`. The store changes the data in memory and the screen redraws at once. It then sends the change to `/api/...` in the background, one request at a time and in order. On your computer `backend/server.py` receives it; on Vercel `api/index.py` does. Both hand it to `handle()` in `backend/app.py`, which works out who is signed in from the login cookie and reads or writes only that account's rows. If a save fails, the planner says so and reloads what the server has.
 
 A row can be edited, ticked or deleted before the server has even given it an id.

@@ -455,6 +455,19 @@ body.locked .app { display: none; }
 .login-card .btn { height: 42px; justify-content: center; font-size: 15px; }
 .login-card .btn:disabled { opacity: .6; cursor: default; }
 .login-error { color: var(--bad); font-size: 13px; min-height: 18px; margin: -6px 0; }
+.login-error:empty { display: none; }
+.login-card form { display: flex; flex-direction: column; gap: 16px; }
+/* Google's own button colours, the same in every style. */
+.login-card .btn.google { background: #fff; color: #1f1f1f; border: 1px solid #747775; gap: 10px; font-weight: 500; text-decoration: none; box-shadow: none; }
+.login-card .btn.google:hover { background: #f2f2f2; filter: none; }
+.login-card .btn.google svg { width: 18px; height: 18px; flex: none; stroke: none; }
+html[data-theme="dark"] .login-card .btn.google { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+html[data-theme="dark"] .login-card .btn.google:hover { background: #1f1f20; }
+.login-alt { align-self: center; background: none; border: 0; padding: 6px 8px; color: var(--text-2); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.login-alt:hover { color: var(--text); }
+.login-or { display: flex; align-items: center; gap: 10px; color: var(--text-3); font-size: 12px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.account-email { overflow-wrap: anywhere; }
 
 /* ---------- command palette ---------- */
 .pal-back { position: fixed; inset: 0; background: rgba(10, 10, 10, .4); z-index: 90; display: grid; place-items: start center; padding: 12vh 16px 16px; backdrop-filter: blur(2px); animation: fade .12s; }

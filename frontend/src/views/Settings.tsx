@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { LOCAL, MOD } from '../lib/format';
 import { DENSITIES, LAYOUTS, STYLES } from '../lib/looks';
 import type { StyleChoice } from '../lib/looks';
-import { S, UI, YEAR, alwaysDark, kid, logout, look, restoreBackup, revenueTarget, setLook, setSetting, setTheme, speedCheck, yk } from '../lib/store';
+import { S, UI, YEAR, alwaysDark, deleteAccount, kid, logout, look, restoreBackup, revenueTarget, setLook, setSetting, setTheme, speedCheck, yk } from '../lib/store';
 import { toast } from '../lib/toast';
 import { shortcutsModal } from '../dialogs';
 import { habitForm } from '../forms';
@@ -87,6 +87,30 @@ function Appearance() {
   );
 }
 
+/** Who is signed in, with log out and (for Google accounts) deleting the account. */
+function Account() {
+  const email = S.me?.email;
+  const remove = async () => {
+    const typed = prompt('This permanently deletes your account and everything in your planner: goals, to-dos, journal, finances, clients. It cannot be undone.\n\nDownload a backup first if you might want any of it.\n\nType DELETE to confirm.');
+    if (typed == null) return;
+    if (typed.trim().toUpperCase() !== 'DELETE') return void toast('Nothing was deleted', { kind: 'error' });
+    try { await deleteAccount(); }
+    catch (e) { toast('Could not delete the account: ' + (e as Error).message, { kind: 'error' }); }
+  };
+  return (
+    <div className="card stack" style={{ gap: 14 }}>
+      <h2>Account</h2>
+      {email
+        ? <p className="muted">Signed in with Google as <b className="account-email">{email}</b>. Only this account can open this planner.</p>
+        : <p className="muted">Signed in with the planner password.</p>}
+      <div className="row wrap">
+        <button className="btn" data-act="logout" onClick={() => void logout()}>Log out</button>
+        {email ? <button className="btn danger" data-act="deleteAccount" onClick={() => void remove()}>Delete account…</button> : null}
+      </div>
+    </div>
+  );
+}
+
 export function Settings() {
   const file = useRef<HTMLInputElement>(null);
   const restore = async () => {
@@ -98,8 +122,7 @@ export function Settings() {
     if (file.current) file.current.value = '';
   };
   return <>
-    <div className="page-head"><div><h1>Settings</h1><p>{LOCAL ? 'Your planner data is stored in a SQLite database on this computer.' : 'Your planner data is stored in your own private database and protected by your password.'}</p></div>
-      {S.auth ? <button className="btn" data-act="logout" onClick={() => void logout()}>Log out</button> : null}</div>
+    <div className="page-head"><div><h1>Settings</h1><p>{!S.auth && LOCAL ? 'Your planner data is stored in a SQLite database on this computer.' : S.me?.email ? 'Your planner is private to your Google account.' : 'Your planner data is stored in your own private database and protected by your password.'}</p></div></div>
     <div className="grid g2">
       <Appearance />
       <div className="card stack" style={{ gap: 14 }}>
@@ -118,6 +141,7 @@ export function Settings() {
           <label className="btn">Restore from file<input ref={file} type="file" accept="application/json,.json" data-change="import" hidden onChange={() => void restore()} /></label></div>
         {LOCAL ? <p className="small faint">The database file itself is <code>planner/data/planner.db</code></p> : <p className="small faint">Moving from the version on your computer? Download a backup there, then restore it here.</p>}
       </div>
+      {S.auth ? <Account /> : null}
       <SpeedCard />
       <div className="card stack">
         <div className="row between"><h2>Habits</h2><button className="btn ghost sm" data-act="newHabit" onClick={() => habitForm()}><Icon name="plus" /> Add</button></div>

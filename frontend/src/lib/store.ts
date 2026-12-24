@@ -13,7 +13,7 @@ import type { Data, Goal, HabitLog, HealthLog, Invoice, Journal, KeyResult, RowO
 
 type AnyRow = { id: number; _key?: string; [k: string]: any };
 export interface Speed { app_region: string; hosted: boolean; database: string; db_region: string; db_ms: number; total: number }
-export interface ApiError extends Error { status?: number }
+export interface ApiError extends Error { status?: number; info?: any }
 
 export const VIEW_NAMES: ViewName[] = ['today', 'calendar', 'tasks', 'goals', 'habits', 'journal', 'finance', 'business', 'settings'];
 
@@ -24,6 +24,8 @@ export const S = {
   logs: new Set<string>(),                                   // "habitId|date" for every habit check-in
   sync: 'saved' as 'saved' | 'saving' | 'error',
   auth: false,                                               // true when this copy of the planner has a login
+  me: null as null | { email: string | null; name: string | null },   // the account that is signed in
+  ways: { google: false, password: true },                   // how this copy lets people sign in
   phase: 'loading' as 'loading' | 'ready' | 'login' | 'error',
   bootError: null as null | { status?: number; message: string },
 };
@@ -67,20 +69,26 @@ export async function api(method: string, path: string, body?: unknown): Promise
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const j = await r.json().catch(() => null);
-    if (!r.ok) { const err: ApiError = new Error(j?.error || r.statusText || 'Request failed'); err.status = r.status; throw err; }
+    if (!r.ok) { const err: ApiError = new Error(j?.error || r.statusText || 'Request failed'); err.status = r.status; err.info = j; throw err; }
     return j;
   } catch (e) {
     if (e instanceof TypeError) {
       const err: ApiError = new Error(LOCAL ? "Can't reach the planner. Start it again with: python3 backend/server.py" : "Can't reach the planner. Check your internet connection.");
       err.status = 0; throw err;
     }
-    if ((e as ApiError).status === 401 && path !== 'login') { S.phase = 'login'; refresh(); }
+    if ((e as ApiError).status === 401 && path !== 'login') { needLogin(e as ApiError); refresh(); }
     throw e;
   }
+}
+/** The server said "not signed in", and which ways of signing in it offers. */
+function needLogin(e: ApiError) {
+  S.phase = 'login';
+  if (e.info && 'google' in e.info) S.ways = { google: !!e.info.google, password: !!e.info.password };
 }
 export async function loadAll() {
   const data = await api('GET', 'all');
   S.auth = !!data._auth; delete data._auth;
+  S.me = data._me || null; delete data._me;
   S.data = data;
   for (const [row, p] of pendingDeletes) (S.data as any)[p.t] = rowsOf(p.t).filter(r => r.id !== row.id);
   S.settings = Object.fromEntries(S.data.settings.map(r => [r.key, r.value]));
@@ -89,7 +97,7 @@ export async function boot() {
   try { await loadAll(); pickYear(); applyTheme(); S.phase = 'ready'; }
   catch (e) {
     const err = e as ApiError;
-    if (err.status === 401) S.phase = 'login';
+    if (err.status === 401) needLogin(err);
     else { S.phase = 'error'; S.bootError = { status: err.status, message: err.message }; }
   }
   refresh();
@@ -100,6 +108,18 @@ export async function login(password: string) {
   S.phase = 'ready'; refresh();
 }
 export async function logout() { await whenSaved(); await api('POST', 'logout'); location.reload(); }
+/** Deletes the signed-in account and everything in its planner. There is no undo. */
+export async function deleteAccount() {
+  for (const p of pendingDeletes.values()) clearTimeout(p.timer);
+  pendingDeletes.clear();
+  await whenSaved();
+  await api('DELETE', 'account');
+  try { localStorage.removeItem('planner.look'); localStorage.removeItem('planner.ui'); } catch { /* ignore */ }
+  location.href = '/';
+}
+/** Why a Google sign-in did not work: Google sends the browser back with ?signin=reason. */
+export const signinProblem = new URLSearchParams(location.search).get('signin');
+if (signinProblem) history.replaceState(null, '', location.pathname + location.hash);
 
 // ---------------------------------------------------------------- saving
 const DEFAULTS: Partial<Record<Table, AnyRow | object>> = {   // what the database fills in for a new row, so it looks right before the server answers

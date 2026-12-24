@@ -10,7 +10,9 @@ The same backend (backend/app.py) runs on Vercel through api/index.py; see READM
 Options:  --no-browser   --verbose
 Settings (environment variables):
     PLANNER_PORT, PLANNER_HOST, PLANNER_DB   where to listen and which SQLite file to use
-    PLANNER_PASSWORD                         turn on the login screen
+    PLANNER_PASSWORD                         turn on the login screen (opens the owner's planner)
+    GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET   turn on "Continue with Google": each Google account gets its own planner
+    OWNER_EMAIL                              the Google account that owns the planner already stored here
     DATABASE_URL                             use Postgres instead of SQLite (needs: pip install "psycopg[binary]")
 """
 import os
