@@ -1,0 +1,18 @@
+# Your planner data. Never commit this: it holds your finances, clients and journal.
+data/
+*.db
+*.db-wal
+*.db-shm
+planner-*backup*.json
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+.vercel
+
+# Python and macOS clutter
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
