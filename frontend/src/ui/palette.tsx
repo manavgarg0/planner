@@ -37,6 +37,7 @@ function searchItems(q: string, pagesFirst: boolean): Item[] {
     ['New transaction', 'finance', () => txForm()], ['New client or lead', 'business', () => clientForm()], ['New invoice', 'business', () => invoiceForm()],
     ["Log today's health", 'habits', () => healthModal(today())],
     [isDark() ? 'Switch to light theme' : 'Switch to dark theme', 'moon', () => setTheme(isDark() ? 'light' : 'dark')],
+    ['Change the look', 'settings', () => go('settings')],
     ['Keyboard shortcuts', 'keyboard', () => shortcutsModal(), '?'],
     [`Plan ${YEAR + 1}`, 'goals', () => { setYear(YEAR + 1); go('goals'); }],
     [`Look back at ${YEAR - 1}`, 'goals', () => { setYear(YEAR - 1); go('goals'); }],

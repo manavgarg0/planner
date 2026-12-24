@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import { LOCAL, MOD } from '../lib/format';
-import { S, UI, YEAR, kid, logout, restoreBackup, revenueTarget, setSetting, setTheme, speedCheck, yk } from '../lib/store';
+import { DENSITIES, LAYOUTS, STYLES } from '../lib/looks';
+import type { StyleChoice } from '../lib/looks';
+import { S, UI, YEAR, alwaysDark, kid, logout, look, restoreBackup, revenueTarget, setLook, setSetting, setTheme, speedCheck, yk } from '../lib/store';
 import { toast } from '../lib/toast';
 import { shortcutsModal } from '../dialogs';
 import { habitForm } from '../forms';
@@ -41,6 +43,50 @@ function SpeedCard() {
     {body}</div>;
 }
 
+/** A tiny picture of a style: a menu strip and two cards in that style's colours. */
+function StyleArt({ a }: { a: StyleChoice['art'] }) {
+  const card = { background: a.card, border: a.edge, borderRadius: a.radius, boxShadow: a.shadow };
+  return (
+    <span className="look-art" style={{ background: a.bg }} aria-hidden="true">
+      <i className="la-side" style={{ background: a.side, borderRight: a.edge }} />
+      <span className="la-main">
+        <i className="la-card" style={card}><b style={{ background: a.accent, borderRadius: Math.min(a.radius, 3) }} /><u style={{ background: a.line }} /></i>
+        <i className="la-card" style={card}><u style={{ background: a.line }} /><u style={{ background: a.line, width: '62%' }} /></i>
+      </span>
+    </span>
+  );
+}
+
+function Appearance() {
+  const l = look(), fixedDark = alwaysDark();
+  return (
+    <div className="card stack span2" style={{ gap: 18 }}>
+      <div><h2>Appearance</h2><p className="small muted" style={{ marginTop: 2 }}>Pick a style and where the menu sits. Changes apply straight away and follow you to your other devices.</p></div>
+      <div className="field"><span className="flabel">Style</span>
+        <div className="looks">{STYLES.map(x =>
+          <button key={x.id} className={`look ${l.style === x.id ? 'on' : ''}`} data-act="style" data-v={x.id} aria-pressed={l.style === x.id} onClick={() => setLook('style', x.id)}>
+            <StyleArt a={x.art} /><b>{x.name}</b><span className="small faint">{x.blurb}</span></button>)}</div></div>
+      <div className="grid g2">
+        <div className="field"><span className="flabel">Menu position</span>
+          <div className="looks">{LAYOUTS.map(x =>
+            <button key={x.id} className={`look ${l.layout === x.id ? 'on' : ''}`} data-act="layout" data-v={x.id} aria-pressed={l.layout === x.id} onClick={() => setLook('layout', x.id)}>
+              <span className={`look-art wire ${x.id}`} aria-hidden="true"><i /><em /></span><b>{x.name}</b><span className="small faint">{x.blurb}</span></button>)}</div>
+          <span className="small faint">On a phone the menu is always a bar along the bottom.</span></div>
+        <div className="stack" style={{ gap: 14 }}>
+          <div className="field"><span className="flabel">Light or dark</span>
+            <div><div className="seg" style={fixedDark ? { opacity: .5, pointerEvents: 'none' } : undefined}>{([['auto', 'Match system'], ['light', 'Light'], ['dark', 'Dark']] as const).map(([k, t]) =>
+              <button key={k} className={l.theme === k ? 'on' : ''} data-act="theme" data-v={k} disabled={fixedDark} onClick={() => setTheme(k)}>{t}</button>)}</div></div>
+            {fixedDark ? <span className="small faint">This style only comes in dark.</span> : null}</div>
+          <div className="field"><span className="flabel">Spacing</span>
+            <div><div className="seg">{DENSITIES.map(([k, t]) =>
+              <button key={k} className={l.density === k ? 'on' : ''} data-act="density" data-v={k} onClick={() => setLook('density', k)}>{t}</button>)}</div></div>
+            <span className="small faint">Compact fits more on screen when you use a mouse or trackpad.</span></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Settings() {
   const file = useRef<HTMLInputElement>(null);
   const restore = async () => {
@@ -51,11 +97,11 @@ export function Settings() {
     }
     if (file.current) file.current.value = '';
   };
-  const theme = S.settings.theme || 'auto';
   return <>
     <div className="page-head"><div><h1>Settings</h1><p>{LOCAL ? 'Your planner data is stored in a SQLite database on this computer.' : 'Your planner data is stored in your own private database and protected by your password.'}</p></div>
       {S.auth ? <button className="btn" data-act="logout" onClick={() => void logout()}>Log out</button> : null}</div>
     <div className="grid g2">
+      <Appearance />
       <div className="card stack" style={{ gap: 14 }}>
         <h2>Profile</h2>
         <label className="field"><span className="flabel">Your name, used in the greeting</span>
@@ -64,8 +110,6 @@ export function Settings() {
           <span className="small faint">Goals, vision and revenue target are kept separately for each year. It moves to the new year by itself each January.</span></div>
         <label className="field"><span className="flabel">Revenue target for {YEAR} (₹)</span>
           <Synced key={yk('revenue_target')} type="number" value={revenueTarget() || ''} onSave={v => setSetting(yk('revenue_target'), v)} data-change="setting" data-k={yk('revenue_target')} /></label>
-        <div className="field"><span className="flabel">Theme</span><div><div className="seg">{([['auto', 'Match system'], ['light', 'Light'], ['dark', 'Dark']] as const).map(([k, l]) =>
-          <button key={k} className={theme === k ? 'on' : ''} data-act="theme" data-v={k} onClick={() => setTheme(k)}>{l}</button>)}</div></div></div>
       </div>
       <div className="card stack" style={{ gap: 14 }}>
         <h2>Backup & restore</h2>

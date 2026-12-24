@@ -2,7 +2,7 @@ import { Component, Fragment, useEffect, useRef, useSyncExternalStore } from 're
 import type { ReactNode } from 'react';
 import { daysBetween, today } from './lib/dates';
 import { LOCAL, MOD, clamp, plural } from './lib/format';
-import { S, UI, YEAR, flushDeletes, getVersion, go, hasUnsaved, isDark, isOverdue, readHash, refresh, reloadIfBroken, setTheme, subscribe } from './lib/store';
+import { S, UI, YEAR, alwaysDark, applyTheme, flushDeletes, getVersion, go, hasUnsaved, isDark, isOverdue, readHash, refresh, reloadIfBroken, setTheme, subscribe } from './lib/store';
 import { undoLast } from './lib/toast';
 import type { ViewName } from './lib/types';
 import { shortcutsModal } from './dialogs';
@@ -57,7 +57,7 @@ function Sidebar() {
       <div className="yearbar"><i style={{ width: `${clamp(day / n, 0, 1) * 100}%` }} /></div>
       <div className="row between">
         <span id="sync" className={`sync ${S.sync}`}>{S.sync === 'saving' ? 'Saving…' : S.sync === 'error' ? 'Not saved' : 'All changes saved'}</span>
-        <button className="btn ghost sm icon" data-act="toggleTheme" aria-label="Switch theme" data-tip={dark ? 'Light theme' : 'Dark theme'} onClick={() => setTheme(dark ? 'light' : 'dark')}><Icon name={dark ? 'today' : 'moon'} /></button>
+        {alwaysDark() ? null : <button className="btn ghost sm icon" data-act="toggleTheme" aria-label="Switch theme" data-tip={dark ? 'Light theme' : 'Dark theme'} onClick={() => setTheme(dark ? 'light' : 'dark')}><Icon name={dark ? 'today' : 'moon'} /></button>}
       </div>
     </div>
   </>;
@@ -107,7 +107,7 @@ function useWindowEvents(tip: React.RefObject<HTMLDivElement | null>) {
     let lastDay = today();   // keep "today" fresh if the planner is left open overnight
     const onVisible = () => { if (!document.hidden && today() !== lastDay) { lastDay = today(); refresh(); } };
     const scheme = matchMedia('(prefers-color-scheme: dark)');
-    const onScheme = () => refresh();
+    const onScheme = () => { applyTheme(); refresh(); };   // the system switched between light and dark
 
     const box = tip.current!;
     const hideTip = () => box.classList.remove('show');

@@ -107,7 +107,20 @@ Changes show on screen at once and save in the background; the sidebar says when
 | **Journal** | Daily highlight, gratitude and notes |
 | **Finance (₹)** | Transactions, monthly budgets against actual spending, income against expenses, savings goals |
 | **Business** | Revenue against a yearly target, client pipeline, invoices. Marking an invoice paid records it as income |
-| **Settings** | Name, planning year, revenue target, theme, speed check, backup and restore |
+| **Settings** | Appearance (style, menu position, light or dark, spacing), name, planning year, revenue target, speed check, backup and restore |
+
+### Looks
+
+Settings → Appearance changes how the planner looks without changing how it works. Choices apply at once and are saved with your data, so they follow you between devices.
+
+| Choice | Options |
+|---|---|
+| **Style** | Classic (clean and quiet), Glass (frosted panels on colour), Bold (thick lines, loud colour), Neon (dark with a glow), Paper (warm, serif, editorial), Candy (round, soft and playful) |
+| **Menu position** | Sidebar, Top bar, or a floating Dock. On a phone it is always a bar along the bottom |
+| **Light or dark** | Match the system, Light, or Dark. Neon only comes in dark |
+| **Spacing** | Comfortable or Compact (Compact applies with a mouse or trackpad) |
+
+To try a look without saving it, add it to the address: `?style=glass&layout=dock&mode=dark`.
 
 ### Years
 
@@ -127,8 +140,9 @@ planner/
 │       ├── forms.tsx             the new/edit form for each kind of thing
 │       ├── dialogs.tsx           pop-ups that show live data (a day, the health log, budgets)
 │       ├── lib/store.ts          all data and the rules for changing it (see below)
-│       ├── lib/                  dates, money formatting, the plain-words parser, types
-│       └── styles.css            every style, including the phone and tablet layouts
+│       ├── lib/                  dates, money formatting, the plain-words parser, types, the list of looks
+│       ├── styles.css            the Classic style, including the phone and tablet layouts
+│       └── looks.css             the other styles, the menu positions and compact spacing
 │
 ├── backend/                  the server
 │   ├── app.py                the whole backend: tables, login, and one handle() function

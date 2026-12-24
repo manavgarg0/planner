@@ -6,6 +6,7 @@
 // and reloads what the server actually has.
 import { addDays, monthRange, quarterOf, today } from './dates';
 import { LOCAL, REVENUE_CATEGORY, clamp, money, pct, plural, sum } from './format';
+import { STYLES } from './looks';
 import { parseQuick } from './quickAdd';
 import { toast } from './toast';
 import type { Data, Goal, HabitLog, HealthLog, Invoice, Journal, KeyResult, RowOf, Table, Task, ViewName } from './types';
@@ -285,12 +286,42 @@ export const txBetween = (a: string, b: string) => S.data.transactions.filter(t 
 export const budgetType = (cat?: string | null) => S.data.budgets.find(b => b.category === cat)?.type;
 export const clientName = (id?: number | null) => (id != null && byId('clients', id)?.name) || '—';
 export const invoiceOverdue = (i: Invoice) => i.status === 'sent' && !!i.due_date && i.due_date < today();
-export const isDark = () => { const t = S.settings.theme || 'auto'; return t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches); };
+// ---------------------------------------------------------------- how the planner looks
+// Style, navigation layout, density and light/dark are ordinary settings. They are applied as
+// attributes on <html> (data-style, data-layout, data-density, data-theme) which looks.css keys on.
+type LookKey = 'style' | 'layout' | 'density' | 'theme';
+/** ?style=glass&layout=dock&mode=dark in the address previews a look without saving it. */
+const previewLook = new URLSearchParams(location.search);
+export const look = () => ({
+  style: previewLook.get('style') || S.settings.style || 'classic',
+  layout: previewLook.get('layout') || S.settings.layout || 'sidebar',
+  density: previewLook.get('density') || S.settings.density || 'comfortable',
+  theme: previewLook.get('mode') || S.settings.theme || 'auto',
+});
+export const alwaysDark = () => !!STYLES.find(x => x.id === look().style)?.alwaysDark;
+export const isDark = () => { const t = look().theme; return alwaysDark() || t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches); };
 export function applyTheme() {
-  const t = S.settings.theme || 'auto';
-  if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  const l = look(), el = document.documentElement;
+  const set = (k: string, v: string, standard: string) => { if (v === standard) delete el.dataset[k]; else el.dataset[k] = v; };
+  el.dataset.theme = isDark() ? 'dark' : 'light';
+  set('style', l.style, 'classic'); set('layout', l.layout, 'sidebar'); set('density', l.density, 'comfortable');
+  // Remembered on this device so the right look is on screen before the data has loaded.
+  try { localStorage.setItem('planner.look', JSON.stringify({ style: S.settings.style, layout: S.settings.layout, density: S.settings.density, theme: S.settings.theme })); } catch { /* ignore */ }
 }
-export function setTheme(t: string) { setSetting('theme', t); applyTheme(); refresh(); }
+/** Called once at start-up, before anything is drawn. */
+export function applyRememberedLook() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('planner.look') || '{}');
+    for (const k of ['style', 'layout', 'density', 'theme'] as LookKey[]) if (typeof saved[k] === 'string') S.settings[k] = saved[k];
+  } catch { /* first visit */ }
+  const el = document.documentElement, l = look();
+  el.dataset.theme = isDark() ? 'dark' : 'light';
+  if (l.style !== 'classic') el.dataset.style = l.style;
+  if (l.layout !== 'sidebar') el.dataset.layout = l.layout;
+  if (l.density !== 'comfortable') el.dataset.density = l.density;
+}
+export function setLook(key: LookKey, value: string) { setSetting(key, value); applyTheme(); refresh(); }
+export const setTheme = (t: string) => setLook('theme', t);
 export const monthSpend = (y: number, m: number) => { const [a, b] = monthRange(y, m); return txBetween(a, b); };
 
 // ---------------------------------------------------------------- things you can do
