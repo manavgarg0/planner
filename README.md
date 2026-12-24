@@ -2,26 +2,57 @@
 
 A personal and business planner for one person: to-dos, calendar, goals, habits, health, journal, money and clients in one place. It works for any year and rolls over by itself each January.
 
+The project has two halves, each in its own folder:
+
+| Folder | What it is | Language |
+|---|---|---|
+| [`frontend/`](frontend) | Everything you see and click | React and TypeScript, built with Vite |
+| [`backend/`](backend) | Stores the data and checks the login | Python (standard library), with SQLite on your own computer or Postgres when hosted |
+
 It runs two ways from the same code:
 
-- **On your own computer.** Nothing to install; data is a single SQLite file.
+- **On your own computer.** Data is a single SQLite file; no login.
 - **Hosted on Vercel.** Reachable from your phone and laptop, behind a password, with data in Postgres (Neon).
 
 ## Run it on your computer
 
+You need Python 3.9+ (already on macOS) and [Node.js](https://nodejs.org) 22 or newer.
+
 ```sh
-./start.sh          # or: python3 server.py
+cd frontend
+npm install        # once
+npm run build      # once, and again after changing anything in frontend/src/
+cd ..
+python3 backend/server.py
 ```
 
-It opens http://127.0.0.1:2027 in your browser. On a Mac you can also double-click **Open Planner.command**.
-Needs Python 3.9 or newer, which macOS already has. Stop it with Ctrl+C.
-
+It opens http://127.0.0.1:2027 in your browser. Stop it with Ctrl+C.
 Your data is saved in `data/planner.db`. That folder is in `.gitignore` and must stay out of git.
+
+### Working on the code
+
+Run the two halves side by side:
+
+```sh
+python3 backend/server.py --no-browser    # the backend, on port 2027
+cd frontend && npm run dev                # the app with live reload, on http://localhost:5173
+```
+
+`npm run dev` forwards `/api` to the Python server, so both need to be running.
+
+Commands to run inside `frontend/`:
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Development server with live reload |
+| `npm run build` | Type-check, then build the app into `frontend/dist/` |
+| `npm run typecheck` | Type-check only |
+| `npm test` | Unit tests (dates, money formatting, the plain-words to-do parser) |
 
 ## Put it online with Vercel
 
 1. **Push this repo to GitHub.**
-2. **Import it in Vercel.** Add New → Project → choose the repo. Leave the framework as "Other"; `vercel.json` sets the rest.
+2. **Import it in Vercel.** Add New → Project → choose the repo. Leave the settings as they are; `vercel.json` tells Vercel how to build `frontend/` and where the backend is.
 3. **Add a database.** In the project's Storage tab, create a Neon Postgres database and connect it to the project. This adds the `DATABASE_URL` setting for you. Pick a region close to you.
 4. **Set your password.** In Settings → Environment Variables add `PLANNER_PASSWORD` with a long password (16 characters or more). The code is public, so this password is the only lock.
 5. **Deploy**, or Redeploy if the first deploy ran before steps 3 and 4.
@@ -32,7 +63,7 @@ Until `PLANNER_PASSWORD` and the database are both set, the hosted site refuses 
 Optional:
 
 - `SESSION_SECRET`: a long random string for signing login cookies. If left out, one is derived from the password.
-- Set the project's Function Region (Settings → Functions) to the same area as the database. It makes every click faster.
+- Set the project's Function Region (Settings → Functions) to the same area as the database. **Settings → Speed** inside the planner shows whether they match and which region to pick.
 
 ### Move your data from your computer to the hosted site
 
@@ -62,21 +93,21 @@ Restoring replaces everything on the site you restore into. A backup that can't 
 | All shortcuts | `?` |
 
 Drag to-dos and events to another day in the calendar, and drag clients between pipeline stages.
-Text fields save by themselves as you type.
+Changes show on screen at once and save in the background; the sidebar says when everything is saved.
 
 ## What's inside
 
 | Section | What it does |
 |---|---|
 | **Today** | Progress rings, today's and overdue to-dos, schedule, habit check-ins, health log, top 3 priorities, journal, money and client follow-ups |
-| **Calendar** | Year, month and week views, weeks starting Monday. Click a day for its events, to-dos, habits and journal |
+| **Calendar** | Year, month and week views, weeks starting Monday. Open a day for its events, to-dos, habits and journal |
 | **To-dos** | Quick add, due dates, priority, life areas, links to goals |
 | **Goals** | A vision and word for each year, goals by life area, quarterly key results with progress |
 | **Habits & Health** | Monthly habit grid with streaks; sleep, water, workouts, steps, weight, mood and energy with charts |
 | **Journal** | Daily highlight, gratitude and notes |
 | **Finance (₹)** | Transactions, monthly budgets against actual spending, income against expenses, savings goals |
 | **Business** | Revenue against a yearly target, client pipeline, invoices. Marking an invoice paid records it as income |
-| **Settings** | Name, planning year, revenue target, theme, backup and restore |
+| **Settings** | Name, planning year, revenue target, theme, speed check, backup and restore |
 
 ### Years
 
@@ -85,11 +116,32 @@ The arrows beside the year (in the sidebar and on the Goals page) switch the yea
 ## How it's built
 
 ```
-public/         the app in the browser: index.html, app.js, style.css (no build step, no dependencies)
-backend/app.py  the whole backend: tables, login, and one handle() function
-server.py       runs it on your computer (SQLite)
-api/index.py    runs it on Vercel (Postgres)
-vercel.json     sends /api/* to the function and sets security headers
+planner/
+├── frontend/                 the app in the browser
+│   ├── index.html
+│   ├── package.json          dependencies and the npm commands
+│   └── src/
+│       ├── main.tsx, App.tsx     entry point; the shell: sidebar, keyboard shortcuts, page switching
+│       ├── views/                one file per page (Today, Calendar, To-dos, …)
+│       ├── ui/                   shared pieces: forms, pop-ups, search palette, charts, drag and drop
+│       ├── forms.tsx             the new/edit form for each kind of thing
+│       ├── dialogs.tsx           pop-ups that show live data (a day, the health log, budgets)
+│       ├── lib/store.ts          all data and the rules for changing it (see below)
+│       ├── lib/                  dates, money formatting, the plain-words parser, types
+│       └── styles.css            every style, including the phone and tablet layouts
+│
+├── backend/                  the server
+│   ├── app.py                the whole backend: tables, login, and one handle() function
+│   └── server.py             runs it on your computer (serves frontend/dist/, uses SQLite)
+│
+├── api/index.py              Vercel's entry point: a few lines that pass requests to backend/app.py
+├── vercel.json               how Vercel builds frontend/, routes /api, and the security headers
+├── requirements.txt          the backend's one Python dependency (Postgres driver), for Vercel
+└── data/                     your local database (never committed)
 ```
 
-The backend uses only Python's standard library, plus `psycopg` when it talks to Postgres.
+Three things sit at the top level because Vercel only looks for them there: `api/`, `vercel.json` and `requirements.txt`.
+
+**How a click becomes saved data.** A page in `frontend/src/views/` calls a function in `frontend/src/lib/store.ts`. The store changes the data in memory and the screen redraws at once. It then sends the change to `/api/...` in the background, one request at a time and in order. On your computer `backend/server.py` receives it; on Vercel `api/index.py` does. Both hand it to `handle()` in `backend/app.py`, which checks the login and writes to the database. If a save fails, the planner says so and reloads what the server has.
+
+A row can be edited, ticked or deleted before the server has even given it an id.

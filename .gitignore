@@ -11,6 +11,10 @@ planner-*backup*.json
 !.env.example
 .vercel
 
+# Node: installed packages and the built app (Vercel builds its own)
+node_modules/
+dist/
+
 # Python and macOS clutter
 __pycache__/
 *.pyc

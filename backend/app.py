@@ -1,8 +1,8 @@
 """Planner backend.
 
 One request handler, `handle()`, shared by:
-  * server.py      — local use on your own computer (SQLite file, no login needed)
-  * api/index.py   — the hosted version on Vercel (Postgres, password login)
+  * backend/server.py  — local use on your own computer (SQLite file, no login needed)
+  * api/index.py       — the hosted version on Vercel (Postgres, password login)
 
 Which database is used depends on the environment:
   DATABASE_URL (or POSTGRES_URL) set  -> Postgres

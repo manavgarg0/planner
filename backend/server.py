@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Planner — run it on your own computer.
 
-    python3 server.py          then open http://127.0.0.1:2027
+    python3 backend/server.py          then open http://127.0.0.1:2027
 
-Uses the SQLite file data/planner.db and needs nothing installed.
-The same code runs on Vercel through api/index.py; see README.md.
+Serves the built app from frontend/dist/ and keeps your data in the SQLite file data/planner.db.
+Build the app once first:  cd frontend && npm install && npm run build
+The same backend (backend/app.py) runs on Vercel through api/index.py; see README.md.
 
 Options:  --no-browser   --verbose
 Settings (environment variables):
@@ -19,11 +20,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent   # the project folder
 sys.path.insert(0, str(ROOT))
 from backend.app import describe, handle  # noqa: E402
 
-PUBLIC = ROOT / "public"
+PUBLIC = ROOT / "frontend" / "dist"   # made by `npm run build` in frontend/
 HOST = os.environ.get("PLANNER_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PLANNER_PORT", "2027"))
 # Keep in step with the headers in vercel.json.
@@ -72,6 +73,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
+    if not (PUBLIC / "index.html").exists():
+        sys.exit("The app has not been built yet. Run:\n\n    cd frontend\n    npm install\n    npm run build\n\nthen start the planner again. (Needs Node.js: https://nodejs.org)")
     url = "http://%s:%d" % (HOST, PORT)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print("Planner running at %s" % url)

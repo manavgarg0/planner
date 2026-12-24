@@ -1,4 +1,8 @@
-"""Vercel entry point. Every /api/* request is rewritten here (see vercel.json)."""
+"""Vercel entry point. Every /api/* request is rewritten here (see vercel.json).
+
+Vercel only looks for functions in a top-level api/ folder, which is why this one small file
+lives outside backend/. All of the real work happens in backend/app.py.
+"""
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
