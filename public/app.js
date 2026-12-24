@@ -94,12 +94,12 @@ const UI = {
   habitYear: new Date().getFullYear(), habitMonth: new Date().getMonth(),
   finYear: new Date().getFullYear(), finMonth: new Date().getMonth(),
   journalDate: today(),
+  speed: null,
 };
 const UI_KEEP = ['calMode', 'taskFilter', 'taskArea'];   // remembered between visits
 try { const saved = JSON.parse(localStorage.getItem('planner.ui') || '{}'); for (const k of UI_KEEP) if (typeof saved[k] === 'string') UI[k] = saved[k]; } catch { /* ignore */ }
 const saveUI = () => { try { localStorage.setItem('planner.ui', JSON.stringify(Object.fromEntries(UI_KEEP.map(k => [k, UI[k]])))); } catch { /* ignore */ } };
 
-let writes = 0;
 function setSync(state) {
   S.sync = state;
   const el = $('#sync'); if (!el) return;
@@ -107,9 +107,6 @@ function setSync(state) {
   el.textContent = state === 'saving' ? 'Saving…' : state === 'error' ? 'Not saved' : 'All changes saved';
 }
 async function api(method, path, body) {
-  const write = method !== 'GET';
-  if (write) { writes++; setSync('saving'); }
-  let ok = false;
   try {
     const r = await fetch('/api/' + path, {
       method, headers: { 'Content-Type': 'application/json' },
@@ -117,33 +114,110 @@ async function api(method, path, body) {
     });
     const j = await r.json().catch(() => null);
     if (!r.ok) { const err = new Error(j?.error || r.statusText || 'Request failed'); err.status = r.status; throw err; }
-    ok = true;
     return j;
   } catch (e) {
     if (e instanceof TypeError) { const err = new Error(LOCAL ? "Can't reach the planner. Start it again with ./start.sh" : "Can't reach the planner. Check your internet connection."); err.status = 0; throw err; }
     if (e.status === 401 && path !== 'login') showLogin();
     throw e;
-  } finally {
-    if (write) { writes--; setSync(ok ? (writes ? 'saving' : 'saved') : 'error'); }
   }
 }
-const pendingDeletes = new Map();   // "table:id" -> { timer, commit }
 async function loadAll() {
   const data = await api('GET', 'all');
   S.auth = !!data._auth; delete data._auth;
   S.data = data; lastSaved.clear();
-  for (const key of pendingDeletes.keys()) { const [t, id] = key.split(':'); S.data[t] = S.data[t].filter(r => r.id !== +id); }
+  for (const [row, p] of pendingDeletes) S.data[p.t] = S.data[p.t].filter(r => r.id !== row.id);
   S.settings = Object.fromEntries(S.data.settings.map(r => [r.key, r.value]));
 }
-function put(t, row) {
-  const arr = S.data[t]; const i = arr.findIndex(r => r.id === row.id);
-  if (i >= 0) arr[i] = row; else arr.push(row);
+
+// ---------------------------------------------------------------- saving
+// Every change is applied to the data in memory and drawn at once. It is then sent to the
+// server in the background, one request at a time and in the order you made the changes.
+// If a save fails, the planner says so and reloads what the server actually has.
+const DEFAULTS = {   // what the database fills in for a new row, so it looks right before the server answers
+  tasks: { status: 'todo', priority: 2, area: 'Personal' }, events: { area: 'Personal' },
+  goals: { status: 'active', area: 'Personal', sort: 0 }, key_results: { quarter: 1, target: 1, current: 0 },
+  habits: { area: 'Health', target_per_week: 7, archived: 0, sort: 0 }, transactions: { type: 'expense', amount: 0 },
+  budgets: { type: 'expense', monthly_amount: 0 }, savings_goals: { target: 0, saved: 0 },
+  clients: { stage: 'lead', value: 0 }, invoices: { status: 'draft', amount: 0 },
+};
+const REFS = { goals: [['key_results', 'goal_id'], ['tasks', 'goal_id']], habits: [['habit_logs', 'habit_id']], clients: [['invoices', 'client_id']] };
+const FKS = ['goal_id', 'client_id', 'habit_id'];
+const queue = [], waiting = new Map(), alias = new Map(), idlers = [];
+let pumping = false, tmpSeq = 0;
+const kid = r => r._key || r.id;                       // stable key for a row, even before the server has given it an id
+const ord = r => r.id < 0 ? 1e15 - r.id : r.id;        // rows not saved yet sort as the newest
+const realId = id => alias.get(+id) ?? +id;
+const sendable = obj => { const o = { ...obj }; for (const k of FKS) if (o[k] < 0) o[k] = realId(o[k]); return o; };
+const byId = (t, id) => { id = realId(id); return S.data[t].find(r => r.id === id); };
+
+function enqueue(key, send, done = () => false) {
+  waiting.set(key, (waiting.get(key) || 0) + 1);
+  queue.push({ key, send, done }); setSync('saving'); pump();
 }
-async function create(t, obj) { const row = await api('POST', t, obj); put(t, row); render(); return row; }
-async function upsert(t, obj) { const row = await api('POST', t, { ...obj, _upsert: 1 }); put(t, row); render(); return row; }
-async function patch(t, id, obj) { const row = await api('PUT', `${t}/${id}`, obj); if (row) put(t, row); render(); return row; }
-async function setSetting(k, v) { S.settings[k] = v; await api('POST', 'settings', { key: k, value: v == null ? null : String(v), _upsert: 1 }); }
-const byId = (t, id) => S.data[t].find(r => r.id === +id);
+async function pump() {
+  if (pumping) return; pumping = true;
+  while (queue.length) {
+    const job = queue[0];
+    let res;
+    try { res = await job.send(); }
+    catch (e) { pumping = false; return saveFailed(e); }
+    if (queue[0] !== job) continue;                    // the queue was reset while this was in flight
+    queue.shift();
+    const left = (waiting.get(job.key) || 1) - 1;
+    if (left) waiting.set(job.key, left); else waiting.delete(job.key);
+    if (job.done(res, !left)) render();                // only redraw when the server's answer changes something
+  }
+  pumping = false;
+  setSync('saved'); idlers.splice(0).forEach(f => f());
+}
+const whenSaved = () => (queue.length || pumping) ? new Promise(r => idlers.push(r)) : Promise.resolve();
+async function saveFailed(e) {
+  queue.length = 0; waiting.clear(); setSync('error'); idlers.splice(0).forEach(f => f());
+  if (e.status === 401) return;                        // the login screen is showing; everything reloads after login
+  toast(`That change was not saved. ${e.message}`, { kind: 'error', ms: 7000 });
+  try { await loadAll(); render(); setSync('saved'); } catch { /* still unreachable; reloads when the connection returns */ }
+}
+window.addEventListener('online', async () => { if (S.sync === 'error' && !queue.length) { try { await loadAll(); render(); setSync('saved'); } catch { /* not yet */ } } });
+window.addEventListener('beforeunload', e => { if (queue.length) { e.preventDefault(); e.returnValue = ''; } });
+
+function localRow(t, obj) {
+  const row = { id: -(++tmpSeq), _key: 'n' + tmpSeq, created_at: new Date().toISOString().slice(0, 19).replace('T', ' '), ...DEFAULTS[t], ...obj };
+  S.data[t].push(row); return row;
+}
+function merge(row, srv) { let changed = false; for (const k in srv) if (row[k] !== srv[k]) { row[k] = srv[k]; changed = true; } return changed; }
+/** The server answered for a row we drew early: take its real id, and its values if nothing newer is waiting. */
+function adopt(t, row, srv, last) {
+  if (!srv) return false;
+  let changed = false;
+  if (row.id !== srv.id) {
+    alias.set(row.id, srv.id);
+    for (const [ct, fk] of REFS[t] || []) for (const c of S.data[ct]) if (c[fk] === row.id) c[fk] = srv.id;
+    row.id = srv.id; changed = true;
+  }
+  return (last ? merge(row, srv) : false) || changed;
+}
+function create(t, obj) {
+  const row = localRow(t, obj); render();
+  enqueue(`${t}:${row._key}`, () => api('POST', t, sendable(obj)), (srv, last) => adopt(t, row, srv, last));
+  return row;
+}
+function upsert(t, obj) {   // journal and health: one row per day
+  let row = S.data[t].find(r => r.date === obj.date);
+  if (row) Object.assign(row, obj); else row = localRow(t, obj);
+  render();
+  enqueue(`${t}:${kid(row)}`, () => api('POST', t, { ...obj, _upsert: 1 }), (srv, last) => adopt(t, row, srv, last));
+  return row;
+}
+function patch(t, id, obj) {
+  const row = byId(t, id); if (!row) return null;
+  Object.assign(row, obj); render();
+  enqueue(`${t}:${kid(row)}`, () => api('PUT', `${t}/${row.id}`, sendable(obj)), (srv, last) => last && srv ? merge(row, srv) : false);
+  return row;
+}
+function setSetting(k, v) {
+  S.settings[k] = v;
+  enqueue(`settings:${k}`, () => api('POST', 'settings', { key: k, value: v == null ? null : String(v), _upsert: 1 }));
+}
 
 // ---------------------------------------------------------------- the planning year
 const yk = k => `${k}:${YEAR}`;   // vision, word of the year and revenue target are stored per year
@@ -157,55 +231,59 @@ function pickYear() {
   YEAR = saved >= cur && saved <= cur + 5 ? saved : cur;
   UI.goalQ = defaultQuarter();
 }
-async function setYear(y) {
+function setYear(y) {
   YEAR = clamp(Math.round(y) || new Date().getFullYear(), 2000, 2100);
   UI.goalQ = defaultQuarter();
   render();
-  await setSetting('year', YEAR);
+  setSetting('year', YEAR);
 }
 const yearStepper = () => `<span class="year-step"><button class="btn ghost sm icon" data-act="setYear" data-v="${YEAR - 1}" aria-label="Go to ${YEAR - 1}" data-tip="${YEAR - 1}">${I.left}</button><b class="num">${YEAR}</b><button class="btn ghost sm icon" data-act="setYear" data-v="${YEAR + 1}" aria-label="Go to ${YEAR + 1}" data-tip="${YEAR + 1}">${I.right}</button></span>`;
 
 /** Change fields and offer Undo. */
-async function patchUndo(t, id, obj, msg) {
+function patchUndo(t, id, obj, msg) {
   const row = byId(t, id); if (!row) return;
   const prev = Object.fromEntries(Object.keys(obj).map(k => [k, row[k]]));
-  await patch(t, id, obj);
-  toast(msg, { action: 'Undo', onAction: () => patch(t, id, prev) });
+  patch(t, id, obj);
+  toast(msg, { action: 'Undo', onAction: () => patch(t, row.id, prev) });
 }
 /** Hide now, delete on the server a few seconds later unless undone. */
-const CASCADES = ['goals', 'habits', 'clients'];
+const CASCADE = { goals: [['key_results', 'goal_id', 'delete'], ['tasks', 'goal_id', 'clear']], habits: [['habit_logs', 'habit_id', 'delete']], clients: [['invoices', 'client_id', 'clear']] };
+const pendingDeletes = new Map();   // row -> { t, timer }
 function softDelete(t, id, label = 'Item') {
-  id = +id; const row = byId(t, id); if (!row) return;
-  const key = `${t}:${id}`;
-  S.data[t] = S.data[t].filter(r => r.id !== id);
-  const commit = async () => {
-    pendingDeletes.delete(key);
-    await api('DELETE', `${t}/${id}`);
-    if (CASCADES.includes(t)) { await loadAll(); render(); }
+  const row = byId(t, id); if (!row) return;
+  S.data[t] = S.data[t].filter(r => r !== row);
+  const commit = () => {
+    pendingDeletes.delete(row);
+    for (const [ct, fk, mode] of CASCADE[t] || []) {   // what the database does to rows that pointed at this one
+      if (mode === 'delete') S.data[ct] = S.data[ct].filter(c => c[fk] !== row.id);
+      else for (const c of S.data[ct]) if (c[fk] === row.id) c[fk] = null;
+    }
+    enqueue(`${t}:${kid(row)}`, () => api('DELETE', `${t}/${row.id}`));
+    render();
   };
-  pendingDeletes.set(key, { timer: setTimeout(commit, 6000), commit });
+  pendingDeletes.set(row, { t, timer: setTimeout(commit, 6000) });
   render();
   toast(`${label} deleted`, {
     action: 'Undo', ms: 5500,
     onAction: () => {
-      const p = pendingDeletes.get(key); if (!p) return;
-      clearTimeout(p.timer); pendingDeletes.delete(key);
-      S.data[t].push(row); S.data[t].sort((a, b) => a.id - b.id); render();
+      const p = pendingDeletes.get(row); if (!p) return;
+      clearTimeout(p.timer); pendingDeletes.delete(row);
+      S.data[t].push(row); S.data[t].sort((x, y) => ord(x) - ord(y)); render();
     },
   });
 }
 window.addEventListener('pagehide', () => {
-  for (const [key, p] of pendingDeletes) { clearTimeout(p.timer); const [t, id] = key.split(':'); fetch(`/api/${t}/${id}`, { method: 'DELETE', keepalive: true }); }
+  for (const [row, p] of pendingDeletes) { clearTimeout(p.timer); if (row.id > 0) fetch(`/api/${p.t}/${row.id}`, { method: 'DELETE', keepalive: true }); }
   pendingDeletes.clear();
 });
 
 // ================================================================ selectors
-const taskSort = (a, b) => (a.status === 'done') - (b.status === 'done') || (a.priority || 2) - (b.priority || 2) || a.id - b.id;
+const taskSort = (a, b) => (a.status === 'done') - (b.status === 'done') || (a.priority || 2) - (b.priority || 2) || ord(a) - ord(b);
 const tasksOn = d => D().tasks.filter(t => t.due_date === d).sort(taskSort);
 const eventsOn = d => D().events.filter(e => e.date === d).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
 const journalFor = d => D().journal.find(j => j.date === d) || {};
 const healthFor = d => D().health_logs.find(h => h.date === d) || {};
-const activeHabits = () => D().habits.filter(h => !h.archived).sort((a, b) => (a.sort || 0) - (b.sort || 0) || a.id - b.id);
+const activeHabits = () => D().habits.filter(h => !h.archived).sort((a, b) => (a.sort || 0) - (b.sort || 0) || ord(a) - ord(b));
 const isOverdue = t => t.status !== 'done' && t.due_date && t.due_date < today();
 const krPct = k => pct(+k.current || 0, +k.target || 0);
 function goalPct(g, q) {
@@ -323,7 +401,7 @@ function openModal(fn, opts = {}) {
   modals.push(m);
   back.firstElementChild.innerHTML = fn();
   document.body.appendChild(back);
-  requestAnimationFrame(() => { back.classList.add('in'); growAll(); });
+  void back.offsetWidth; back.classList.add('in'); growAll();   // start the slide-in now; never wait on a frame that may not come
   back.addEventListener('mousedown', e => { if (e.target === back) closeModal(); });
   return m;
 }
@@ -530,23 +608,23 @@ function invoiceForm(i = {}) {
       { k: 'issue_date', label: 'Issue date', type: 'date', default: today() },
       { k: 'due_date', label: 'Due date', type: 'date', default: addDays(today(), 15) },
     ],
-    onSave: async v => {
+    onSave: v => {
       v.client_id = v.client_id ? +v.client_id : null;
       const wasPaid = i.status === 'paid';
-      const row = i.id ? await patch('invoices', i.id, v) : await create('invoices', v);
-      if (v.status === 'paid' && !wasPaid) await recordInvoicePaid(row);
+      const row = i.id ? patch('invoices', i.id, v) : create('invoices', v);
+      if (v.status === 'paid' && !wasPaid) recordInvoicePaid(row);
     },
     onDelete: i.id && (() => softDelete('invoices', i.id, 'Invoice')),
   });
 }
-async function recordInvoicePaid(inv) {
+function recordInvoicePaid(inv) {
   const d = today();
-  await patch('invoices', inv.id, { status: 'paid', paid_date: inv.paid_date || d });
-  await create('transactions', { date: d, type: 'income', category: REVENUE_CATEGORY, amount: inv.amount, description: `Invoice ${inv.number || ''} — ${clientName(inv.client_id)}`.trim() });
+  patch('invoices', inv.id, { status: 'paid', paid_date: inv.paid_date || d });
+  create('transactions', { date: d, type: 'income', category: REVENUE_CATEGORY, amount: inv.amount, description: `Invoice ${inv.number || ''} — ${clientName(inv.client_id)}`.trim() });
   toast(`${money(inv.amount)} recorded as income`);
 }
 function budgetsModal() {
-  const rowHtml = b => `<div class="row" data-key="b${b.id}">
+  const rowHtml = b => `<div class="row" data-key="b${kid(b)}">
       <input type="text" value="${esc(b.category)}" data-change="budgetField" data-id="${b.id}" data-k="category" class="grow" aria-label="Category name">
       <input type="number" value="${b.monthly_amount ?? 0}" data-change="budgetField" data-id="${b.id}" data-k="monthly_amount" style="width:120px;text-align:right" aria-label="Monthly amount">
       <button class="btn ghost sm icon" data-act="delBudget" data-id="${b.id}" aria-label="Delete category">${I.trash}</button></div>`;
@@ -635,7 +713,7 @@ function quickChips(text, defDate) {
   return `${d ? `<span class="chip ${p.due_date ? 'tag-accent' : ''}">${relDate(d)}</span>` : '<span class="chip">No date</span>'}
     ${p.priority === 1 ? '<span class="chip tag-bad">High</span>' : p.priority === 3 ? '<span class="chip">Low</span>' : ''}${p.area ? areaChip(p.area) : ''}`;
 }
-async function quickCreate(text, defDate) {
+function quickCreate(text, defDate) {
   const p = parseQuick(text); if (!p.title) return null;
   return create('tasks', { title: p.title, due_date: p.due_date !== undefined ? p.due_date : (defDate || null), priority: p.priority, area: p.area || UI.taskArea || 'Personal' });
 }
@@ -646,7 +724,7 @@ const pal = { el: null, mode: 'search', idx: 0, items: [], added: [] };
 function palItems(q) {
   const ql = q.trim().toLowerCase(), m = s => String(s || '').toLowerCase().includes(ql), out = [];
   if (pal.mode === 'add') {
-    if (ql) out.push({ group: 'Press Enter to add', label: parseQuick(q).title || q, icon: I.plus, chips: quickChips(q, today()), keep: true, run: () => quickCreate(q, today()).then(r => { if (r) { pal.added.unshift(r); paintPal(); } }) });
+    if (ql) out.push({ group: 'Press Enter to add', label: parseQuick(q).title || q, icon: I.plus, chips: quickChips(q, today()), keep: true, run: () => { const r = quickCreate(q, today()); if (r) { pal.added.unshift(r); paintPal(); } } });
     return out;
   }
   const actions = [
@@ -659,8 +737,9 @@ function palItems(q) {
     [`Plan ${YEAR + 1}`, I.goals, () => { setYear(YEAR + 1); go('goals'); }],
     [`Look back at ${YEAR - 1}`, I.goals, () => { setYear(YEAR - 1); go('goals'); }],
   ];
-  for (const [label, icon, run, hint] of actions) if (!ql || m(label)) out.push({ group: 'Actions', label, icon, run, hint });
-  NAV.forEach(([k, l, ic], i) => { if (!ql || m(l)) out.push({ group: 'Go to', label: l, icon: ic, hint: String(i + 1), run: () => go(k) }); });
+  const acts = actions.filter(a => !ql || m(a[0])).map(([label, icon, run, hint]) => ({ group: 'Actions', label, icon, run, hint }));
+  const pages = NAV.map(([k, l, ic], i) => ({ group: 'Go to', label: l, icon: ic, hint: String(i + 1), run: () => go(k) })).filter(x => !ql || m(x.label));
+  out.push(...(pal.navFirst ? [...pages, ...acts] : [...acts, ...pages]));   // the phone's "More" tab is for getting around, so pages come first
   if (!ql) return out;
   D().tasks.filter(t => m(t.title) || m(t.notes)).sort(taskSort).slice(0, 7)
     .forEach(t => out.push({ group: 'To-dos', label: t.title, icon: I.tasks, sub: t.status === 'done' ? 'Done' : t.due_date ? relDate(t.due_date) : 'No date', run: () => taskForm(t) }));
@@ -669,7 +748,7 @@ function palItems(q) {
   D().clients.filter(c => m(c.name) || m(c.company)).slice(0, 4).forEach(c => out.push({ group: 'Clients', label: c.name, icon: I.business, sub: c.company || '', run: () => clientForm(c) }));
   D().journal.filter(j => m(j.highlight) || m(j.notes) || m(j.gratitude)).slice(-4).reverse().forEach(j => out.push({ group: 'Journal', label: j.highlight || j.notes || j.gratitude, icon: I.journal, sub: fmt(j.date), run: () => { UI.journalDate = j.date; go('journal'); } }));
   D().transactions.filter(x => m(x.description) || m(x.category)).slice(-4).reverse().forEach(x => out.push({ group: 'Transactions', label: x.description || x.category, icon: I.finance, sub: `${money(x.amount)} · ${fmt(x.date)}`, run: () => txForm(x) }));
-  out.push({ group: 'Create', label: `Add to-do “${parseQuick(q).title || q.trim()}”`, icon: I.plus, chips: quickChips(q, today()), run: () => quickCreate(q, today()).then(r => r && toast('To-do added')) });
+  out.push({ group: 'Create', label: `Add to-do “${parseQuick(q).title || q.trim()}”`, icon: I.plus, chips: quickChips(q, today()), run: () => { if (quickCreate(q, today())) toast('To-do added'); } });
   return out;
 }
 function paintPal() {
@@ -688,9 +767,9 @@ function paintPal() {
   $('.pal-list', pal.el).innerHTML = html;
   $('.pal-item.sel', pal.el)?.scrollIntoView({ block: 'nearest' });
 }
-function openPalette(mode = 'search') {
+function openPalette(mode = 'search', { quiet = false } = {}) {
   closePalette();
-  Object.assign(pal, { mode, idx: 0, added: [] });
+  Object.assign(pal, { mode, idx: 0, added: [], navFirst: quiet });
   const el = document.createElement('div'); el.className = 'pal-back';
   el.innerHTML = `<div class="pal" role="dialog" aria-label="${mode === 'add' ? 'Quick add' : 'Search'}">
     <div class="pal-input">${mode === 'add' ? I.plus : I.search}<input type="text" placeholder="${mode === 'add' ? 'Add a to-do…' : 'Search or jump to…'}" autocomplete="off" spellcheck="false" aria-label="${mode === 'add' ? 'New to-do' : 'Search'}"><kbd>esc</kbd></div>
@@ -706,7 +785,8 @@ function openPalette(mode = 'search') {
   el.addEventListener('mousedown', e => { if (e.target === el) closePalette(); });
   el.addEventListener('click', e => { const r = e.target.closest('[data-i]'); if (r) runPal(+r.dataset.i); });
   el.addEventListener('mousemove', e => { const r = e.target.closest('[data-i]'); if (r && +r.dataset.i !== pal.idx) { pal.idx = +r.dataset.i; el.querySelectorAll('.pal-item').forEach((x, i) => x.classList.toggle('sel', i === pal.idx)); } });
-  paintPal(); input.focus();
+  paintPal();
+  if (!(quiet && matchMedia('(hover: none)').matches)) input.focus();   // on a phone, "More" shows the list without raising the keyboard
 }
 function closePalette() { pal.el?.remove(); pal.el = null; }
 function runPal(i) {
@@ -718,11 +798,10 @@ function runPal(i) {
 // ================================================================ shared fragments
 function taskRow(t, { showDate = true } = {}) {
   const done = t.status === 'done', od = isOverdue(t);
-  return `<div class="item task ${done ? 'done' : ''}" data-key="t${t.id}">
+  return `<div class="item task ${done ? 'done' : ''}" data-key="t${kid(t)}">
     <input type="checkbox" class="check p${done ? 2 : (t.priority || 2)}" data-change="toggleTask" data-id="${t.id}" ${done ? 'checked' : ''} aria-label="Mark ${esc(t.title)} done">
-    <span class="title clickable" data-act="editTask" data-id="${t.id}">${esc(t.title)}${t.notes ? ' <span class="note-dot" title="Has notes">≡</span>' : ''}</span>
-    ${showDate && t.due_date ? `<span class="chip ${od ? 'tag-bad' : ''}">${relDate(t.due_date)}</span>` : ''}
-    ${areaChip(t.area)}
+    <div class="tbody"><span class="title clickable" data-act="editTask" data-id="${t.id}">${esc(t.title)}${t.notes ? ' <span class="note-dot" title="Has notes">≡</span>' : ''}</span>
+      <span class="tmeta">${showDate && t.due_date ? `<span class="chip ${od ? 'tag-bad' : ''}">${relDate(t.due_date)}</span>` : ''}${areaChip(t.area)}</span></div>
     <div class="actions">
       ${done ? '' : `<button class="btn ghost sm icon" data-act="snoozeTask" data-id="${t.id}" data-tip="Move to tomorrow" aria-label="Move to tomorrow">${I.later}</button>`}
       <button class="btn ghost sm icon" data-act="delTask" data-id="${t.id}" data-tip="Delete" aria-label="Delete">${I.trash}</button>
@@ -731,7 +810,7 @@ function taskRow(t, { showDate = true } = {}) {
 }
 function eventRow(e, { showDate = false } = {}) {
   const when = showDate ? `${relDate(e.date)}${e.start_time ? ' · ' + e.start_time : ''}` : (e.start_time ? `${e.start_time}${e.end_time ? '–' + e.end_time : ''}` : 'All day');
-  return `<div class="item clickable" data-key="e${e.id}" data-act="editEvent" data-id="${e.id}">
+  return `<div class="item clickable" data-key="e${kid(e)}" data-act="editEvent" data-id="${e.id}">
     <span class="area-dot" style="background:${areaColor(e.area)}"></span>
     <span class="title">${esc(e.title)}</span><span class="small num muted">${when}</span>
   </div>`;
@@ -741,7 +820,7 @@ function habitChips(d) {
   if (!hs.length) return '<div class="empty">No habits yet. <a href="#/habits">Add your first habit</a></div>';
   return `<div class="habit-chips">${hs.map(h => {
     const on = S.logs.has(h.id + '|' + d), st = streak(h.id);
-    return `<button class="habit-chip ${on ? 'on' : ''}" data-key="h${h.id}" data-act="toggleHabit" data-id="${h.id}" data-date="${d}" aria-pressed="${on}">
+    return `<button class="habit-chip ${on ? 'on' : ''}" data-key="h${kid(h)}" data-act="toggleHabit" data-id="${h.id}" data-date="${d}" aria-pressed="${on}">
       <span class="tick"></span>${esc(h.name)}${d === today() && st > 1 ? `<span class="streak">${st} days</span>` : ''}</button>`;
   }).join('')}</div>`;
 }
@@ -847,9 +926,9 @@ VIEWS.today = () => {
     ${glance('#/tasks', pct(doneToday, totalToday), 'To-dos today', totalToday ? `${doneToday} of ${totalToday}` : 'All clear', totalToday && doneToday === totalToday ? 'var(--good)' : undefined)}
     ${glance('#/habits', pct(hDone, hs.length), 'Habits today', hs.length ? `${hDone} of ${hs.length}` : '—', hs.length && hDone === hs.length ? 'var(--good)' : undefined)}
     ${glance('#/goals', gAvg, `Goals · Q${q}`, `${Math.round(gAvg * 100)}%`, gAvg >= 1 ? 'var(--good)' : undefined)}
-    ${glance('#/finance', pct(exp, budget), `Budget · ${MON3[now.getMonth()]}`, budget ? `${money(exp)} <span class="faint small">of ${compact(budget)}</span>` : money(exp), exp > budget && budget ? 'var(--bad)' : undefined)}
+    ${glance('#/finance', pct(exp, budget), `Budget · ${MON3[now.getMonth()]}`, budget ? `${compact(exp)} <span class="faint small">of ${compact(budget)}</span>` : compact(exp), exp > budget && budget ? 'var(--bad)' : undefined)}
   </div>
-  <div class="grid g3">
+  <div class="grid g3 today-grid">
     <div class="card span2">
       <div class="card-head"><h2>To-dos</h2><a class="small" href="#/tasks">All to-dos</a></div>
       ${quickAdd(t, 'Add a to-do for today…  try “Call Priya tomorrow !”')}
@@ -858,7 +937,7 @@ VIEWS.today = () => {
         ${todays.map(x => taskRow(x, { showDate: false })).join('') || `<div class="empty">${overdue.length ? 'Nothing else due today.' : 'Nothing due today. Add something above, or enjoy the space.'}</div>`}
       </div>
     </div>
-    <div class="stack" style="gap:16px">
+    <div class="stack side" style="gap:16px">
       <div class="card">
         <div class="card-head"><h2>Habits</h2><a class="small" href="#/habits">Month view</a></div>
         ${habitChips(t)}
@@ -876,14 +955,14 @@ VIEWS.today = () => {
       <div class="card-head" style="margin-top:18px"><h2>Journal</h2><a class="small" href="#/journal">All entries</a></div>
       <div class="stack">${journalFields(t, { compact: true })}</div>
     </div>
-    <div class="stack" style="gap:16px">
+    <div class="stack side" style="gap:16px">
       <div class="card">
         <div class="card-head"><h2>Health log</h2><span class="small faint">Today</span></div>
         ${healthFields(t)}
       </div>
       <div class="card">
         <div class="card-head"><h2>Goals · Q${q}</h2><a class="small" href="#/goals">Open</a></div>
-        <div class="stack">${goals.map(g => { const p = goalPct(g, q); return `<div data-key="g${g.id}"><div class="row between small" style="margin-bottom:4px"><span class="row clip"><span class="area-dot" style="background:${areaColor(g.area)}"></span><span class="clip">${esc(g.title)}</span></span><b class="num">${Math.round(p * 100)}%</b></div>${bar(p, p >= 1 ? 'good' : '')}</div>`; }).join('') || '<div class="empty">No goals yet. <a href="#/goals">Set your first goal</a></div>'}</div>
+        <div class="stack">${goals.map(g => { const p = goalPct(g, q); return `<div data-key="g${kid(g)}"><div class="row between small" style="margin-bottom:4px"><span class="row clip"><span class="area-dot" style="background:${areaColor(g.area)}"></span><span class="clip">${esc(g.title)}</span></span><b class="num">${Math.round(p * 100)}%</b></div>${bar(p, p >= 1 ? 'good' : '')}</div>`; }).join('') || '<div class="empty">No goals yet. <a href="#/goals">Set your first goal</a></div>'}</div>
       </div>
       <div class="card">
         <div class="card-head"><h2>Money · ${MON3[now.getMonth()]}</h2><button class="btn ghost sm" data-act="newTx">${I.plus} Add</button></div>
@@ -897,7 +976,7 @@ VIEWS.today = () => {
         <div class="card-head"><h2>Business</h2><a class="small" href="#/business">Pipeline</a></div>
         <div class="row between"><span class="muted">Unpaid invoices</span><span class="row">${unpaid.filter(invoiceOverdue).length ? `<span class="chip tag-bad">${unpaid.filter(invoiceOverdue).length} overdue</span>` : ''}<b class="num">${money(sum(unpaid, i => i.amount))}</b></span></div>
         <div class="group-label" style="padding-left:0">Follow-ups this week</div>
-        <div class="list">${followups.map(c => `<div class="item clickable" data-key="c${c.id}" data-act="editClient" data-id="${c.id}" style="padding-left:0"><span class="title">${esc(c.name)}<span class="faint small"> · ${esc(c.next_step || 'Follow up')}</span></span><span class="chip ${c.next_date < t ? 'tag-bad' : ''}">${relDate(c.next_date)}</span></div>`).join('') || '<div class="empty" style="padding-left:0">None scheduled.</div>'}</div>
+        <div class="list">${followups.map(c => `<div class="item clickable" data-key="c${kid(c)}" data-act="editClient" data-id="${c.id}" style="padding-left:0"><span class="title">${esc(c.name)}<span class="faint small"> · ${esc(c.next_step || 'Follow up')}</span></span><span class="chip ${c.next_date < t ? 'tag-bad' : ''}">${relDate(c.next_date)}</span></div>`).join('') || '<div class="empty" style="padding-left:0">None scheduled.</div>'}</div>
       </div>
     </div>
   </div>`;
@@ -907,7 +986,7 @@ VIEWS.calendar = () => {
   const a = UI.calDate, d = fromIso(a), y = d.getFullYear(), m = d.getMonth(), t = today();
   const marked = new Set([...D().events.map(e => e.date), ...D().tasks.filter(x => x.due_date && x.status !== 'done').map(x => x.due_date)]);
   const title = UI.calMode === 'year' ? `${y}` : UI.calMode === 'month' ? `${MONTHS[m]} ${y}` : (() => { const s = mondayOf(a); return `${fmt(s)} – ${fmt(addDays(s, 6), { day: 'numeric', month: 'short', year: 'numeric' })} · Week ${isoWeek(s)}`; })();
-  const evHtml = (e, cls = '') => `<div class="ev ${cls}" data-key="e${e.id}" draggable="true" data-drag="events:${e.id}" style="border-left-color:${areaColor(e.area)}">${e.start_time ? `<span class="faint">${e.start_time}</span> ` : ''}${esc(e.title)}</div>`;
+  const evHtml = (e, cls = '') => `<div class="ev ${cls}" data-key="e${kid(e)}" draggable="true" data-drag="events:${e.id}" style="border-left-color:${areaColor(e.area)}">${e.start_time ? `<span class="faint">${e.start_time}</span> ` : ''}${esc(e.title)}</div>`;
   let body = '';
   if (UI.calMode === 'year') {
     body = `<div class="year-grid">${MONTHS.map((mn, mi) => {
@@ -926,19 +1005,19 @@ VIEWS.calendar = () => {
     for (let i = 0; i < weeks * 7; i++) {
       const ds = addDays(start, i), dd = fromIso(ds);
       const items = [...eventsOn(ds).map(e => evHtml(e)),
-        ...tasksOn(ds).map(x => `<div class="ev task ${x.status === 'done' ? 'done' : ''}" data-key="t${x.id}" draggable="true" data-drag="tasks:${x.id}">${x.status === 'done' ? '✓' : '○'} ${esc(x.title)}</div>`)];
+        ...tasksOn(ds).map(x => `<div class="ev task ${x.status === 'done' ? 'done' : ''}" data-key="t${kid(x)}" draggable="true" data-drag="tasks:${x.id}">${x.status === 'done' ? '✓' : '○'} ${esc(x.title)}</div>`)];
       cells += `<div class="cell ${dd.getMonth() !== m ? 'out' : ''} ${i % 7 > 4 ? 'wknd' : ''}" data-act="openDay" data-date="${ds}" data-drop="date:${ds}">
-        <span class="dnum ${ds === t ? 'today-mark' : ''}">${dd.getDate()}</span>${items.slice(0, 4).join('')}${items.length > 4 ? `<span class="small faint">+${items.length - 4} more</span>` : ''}</div>`;
+        <span class="dnum ${ds === t ? 'today-mark' : ''}">${dd.getDate()}</span>${items.slice(0, 4).join('')}${items.length > 4 ? `<span class="small faint more">+${items.length - 4}<span class="hide-sm"> more</span></span>` : ''}</div>`;
     }
-    body = `<div class="month-grid">${cells}</div><p class="small faint" style="margin-top:10px">Click a day to open it. Drag a to-do or event to another day to move it.</p>`;
+    body = `<div class="month-grid">${cells}</div><p class="small faint" style="margin-top:10px">Open a day to see and add to it.<span class="hover-only"> Drag a to-do or event to another day to move it.</span></p>`;
   } else {
     const s = mondayOf(a);
     body = `<div class="week-grid">${DOW.map((w, i) => {
       const ds = addDays(s, i);
       return `<div class="week-col ${ds === t ? 'is-today' : ''}" data-drop="date:${ds}">
         <div class="clickable" data-act="openDay" data-date="${ds}"><div class="wd">${w}</div><div class="wn">${fromIso(ds).getDate()}</div></div>
-        ${eventsOn(ds).map(e => `<div class="ev clickable" data-key="e${e.id}" draggable="true" data-drag="events:${e.id}" style="border-left-color:${areaColor(e.area)}" data-act="editEvent" data-id="${e.id}">${e.start_time ? `<span class="faint">${e.start_time}</span> ` : ''}${esc(e.title)}</div>`).join('')}
-        ${tasksOn(ds).map(x => `<div class="wtask ${x.status === 'done' ? 'done' : ''}" data-key="t${x.id}" draggable="true" data-drag="tasks:${x.id}"><input type="checkbox" class="check p${x.status === 'done' ? 2 : (x.priority || 2)}" data-change="toggleTask" data-id="${x.id}" ${x.status === 'done' ? 'checked' : ''} aria-label="Mark done"><span class="clickable" data-act="editTask" data-id="${x.id}">${esc(x.title)}</span></div>`).join('')}
+        ${eventsOn(ds).map(e => `<div class="ev clickable" data-key="e${kid(e)}" draggable="true" data-drag="events:${e.id}" style="border-left-color:${areaColor(e.area)}" data-act="editEvent" data-id="${e.id}">${e.start_time ? `<span class="faint">${e.start_time}</span> ` : ''}${esc(e.title)}</div>`).join('')}
+        ${tasksOn(ds).map(x => `<div class="wtask ${x.status === 'done' ? 'done' : ''}" data-key="t${kid(x)}" draggable="true" data-drag="tasks:${x.id}"><input type="checkbox" class="check p${x.status === 'done' ? 2 : (x.priority || 2)}" data-change="toggleTask" data-id="${x.id}" ${x.status === 'done' ? 'checked' : ''} aria-label="Mark done"><span class="clickable" data-act="editTask" data-id="${x.id}">${esc(x.title)}</span></div>`).join('')}
         ${quickAdd(ds, 'Add to-do', 'sm')}
       </div>`;
     }).join('')}</div>`;
@@ -991,7 +1070,7 @@ VIEWS.tasks = () => {
     if (overdue.length) odGroup();
     byDate(open.filter(x => x.due_date && x.due_date >= t));
     const nd = open.filter(x => !x.due_date); if (nd.length) groups.push(['No date', nd.sort(taskSort)]);
-  } else groups.push(['Completed', list.filter(x => x.status === 'done').sort((a, b) => (b.done_at || '').localeCompare(a.done_at || '') || b.id - a.id).slice(0, 300)]);
+  } else groups.push(['Completed', list.filter(x => x.status === 'done').sort((a, b) => (b.done_at || '').localeCompare(a.done_at || '') || ord(b) - ord(a)).slice(0, 300)]);
 
   const counts = {
     today: open.filter(x => x.due_date === t).length + overdue.length,
@@ -1018,7 +1097,7 @@ VIEWS.tasks = () => {
 
 VIEWS.goals = () => {
   const q = UI.goalQ;
-  const goals = [...yearGoals()].sort((a, b) => (a.status === 'dropped') - (b.status === 'dropped') || (a.sort || 0) - (b.sort || 0) || a.id - b.id);
+  const goals = [...yearGoals()].sort((a, b) => (a.status === 'dropped') - (b.status === 'dropped') || (a.sort || 0) - (b.sort || 0) || ord(a) - ord(b));
   const live = goals.filter(g => g.status !== 'dropped');
   const avg = live.length ? sum(live, g => goalPct(g, q)) / live.length : 0;
   return `
@@ -1038,15 +1117,15 @@ VIEWS.goals = () => {
   <div class="seg mb">${[[0, 'Full year'], [1, 'Q1'], [2, 'Q2'], [3, 'Q3'], [4, 'Q4']].map(([v, l]) => `<button class="${q === v ? 'on' : ''}" data-act="goalQ" data-v="${v}">${l}</button>`).join('')}</div>
   <div class="grid g2">
     ${goals.map(g => {
-      const krs = D().key_results.filter(k => k.goal_id === g.id && (!q || k.quarter === q)).sort((a, b) => a.quarter - b.quarter || a.id - b.id);
+      const krs = D().key_results.filter(k => k.goal_id === g.id && (!q || k.quarter === q)).sort((a, b) => a.quarter - b.quarter || ord(a) - ord(b));
       const p = goalPct(g, q);
       const linked = D().tasks.filter(x => x.goal_id === g.id);
-      return `<div class="card goal" data-key="g${g.id}" style="${g.status === 'dropped' ? 'opacity:.55' : ''}">
+      return `<div class="card goal" data-key="g${kid(g)}" style="${g.status === 'dropped' ? 'opacity:.55' : ''}">
         <div class="row between">${areaChip(g.area)}
           <span class="row">${g.status === 'done' ? '<span class="chip tag-good">✓ Achieved</span>' : g.status === 'dropped' ? '<span class="chip">Dropped</span>' : ''}<button class="btn ghost sm" data-act="editGoal" data-id="${g.id}">Edit</button></span></div>
         <div><h2 style="font-size:17px" class="clickable" data-act="editGoal" data-id="${g.id}">${esc(g.title)}</h2>${g.why ? `<div class="small muted" style="margin-top:2px">${esc(g.why)}</div>` : ''}</div>
         <div class="row"><div class="grow">${bar(p, 'lg ' + (p >= 1 ? 'good' : ''))}</div><b class="num" style="min-width:38px;text-align:right">${Math.round(p * 100)}%</b></div>
-        <div>${krs.map(k => `<div class="kr" data-key="k${k.id}">
+        <div>${krs.map(k => `<div class="kr" data-key="k${kid(k)}">
             <span class="clickable small" data-act="editKr" data-id="${k.id}">${!q ? `<span class="chip" style="margin-right:4px">Q${k.quarter}</span>` : ''}${esc(k.title)}</span>
             <span class="kr-ctrl">
               <button class="btn ghost sm icon" data-act="krStep" data-id="${k.id}" data-v="-1" aria-label="Decrease">${I.minus}</button>
@@ -1072,7 +1151,7 @@ VIEWS.habits = () => {
     const done = days.filter(d => S.logs.has(h.id + '|' + d)).length;
     const target = Math.round((h.target_per_week || 7) / 7 * (elapsed || n));
     const st = streak(h.id);
-    return `<tr data-key="h${h.id}"><th class="hname"><span class="clickable" data-act="editHabit" data-id="${h.id}">${esc(h.name)}</span><div class="small faint" style="font-weight:400">${h.target_per_week || 7}× a week</div></th>
+    return `<tr data-key="h${kid(h)}"><th class="hname"><span class="clickable" data-act="editHabit" data-id="${h.id}">${esc(h.name)}</span><div class="small faint" style="font-weight:400">${h.target_per_week || 7}× a week</div></th>
       ${days.map(d => { const on = S.logs.has(h.id + '|' + d); return `<td><button class="hc ${on ? 'on' : ''} ${d > t ? 'future' : ''} ${d === t ? 't' : ''}" data-act="toggleHabit" data-id="${h.id}" data-date="${d}" data-tip="${esc(h.name)}\n${fmtDay(d)}: ${on ? 'done' : 'not done'}" aria-label="${esc(h.name)}, ${fmtDay(d)}" aria-pressed="${on}"></button></td>`; }).join('')}
       <td class="st" data-tip="${done} day${done === 1 ? '' : 's'} done${elapsed ? ` of a target of ${target} so far` : ''}"><b>${done}</b>${elapsed ? `<span class="faint">/${target}</span>` : ''}${st > 1 ? `<br><span class="faint">${st}d streak</span>` : ''}</td></tr>`;
   }).join('');
@@ -1111,8 +1190,8 @@ VIEWS.habits = () => {
       ${barChart({ labels: dl, every: 5, series: [{ name: 'Workout', color: 'var(--series-1)', values: logs.map(l => +l.workout_min || 0) }], tips: days.map((d, i) => dayTip(d, logs[i], 'workout_min', 'min')), emptyText: 'No workouts logged this month yet.' })}</div>
     <div class="card span2">
       <div class="card-head"><h2>Daily log</h2><span class="small faint">Click a day to edit</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Date</th><th class="right">Sleep</th><th class="right">Water</th><th class="right">Workout</th><th class="right">Steps</th><th class="right">Weight</th><th class="right">Mood</th><th class="right">Energy</th></tr></thead>
-      <tbody>${logDays.map(d => { const l = healthFor(d); const c = v => v ?? '<span class="faint">–</span>'; return `<tr class="clickable" data-key="d${d}" data-act="editHealth" data-date="${d}"><td>${d === t ? '<b>Today</b>' : fmtDay(d)}</td><td class="right num">${c(l.sleep_hours)}</td><td class="right num">${c(l.water)}</td><td class="right num">${c(l.workout_min)}</td><td class="right num">${l.steps != null ? (+l.steps).toLocaleString('en-IN') : c(null)}</td><td class="right num">${c(l.weight)}</td><td class="right num">${c(l.mood)}</td><td class="right num">${c(l.energy)}</td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">This month has not started yet.</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Date</th><th class="right">Sleep</th><th class="right">Water</th><th class="right">Workout</th><th class="right hide-sm">Steps</th><th class="right hide-sm">Weight</th><th class="right">Mood</th><th class="right hide-sm">Energy</th></tr></thead>
+      <tbody>${logDays.map(d => { const l = healthFor(d); const c = v => v ?? '<span class="faint">–</span>'; return `<tr class="clickable" data-key="d${d}" data-act="editHealth" data-date="${d}"><td>${d === t ? '<b>Today</b>' : fmtDay(d)}</td><td class="right num">${c(l.sleep_hours)}</td><td class="right num">${c(l.water)}</td><td class="right num">${c(l.workout_min)}</td><td class="right num hide-sm">${l.steps != null ? (+l.steps).toLocaleString('en-IN') : c(null)}</td><td class="right num hide-sm">${c(l.weight)}</td><td class="right num">${c(l.mood)}</td><td class="right num hide-sm">${c(l.energy)}</td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">This month has not started yet.</td></tr>'}</tbody></table></div>
     </div>
   </div>`;
 };
@@ -1142,7 +1221,7 @@ VIEWS.journal = () => {
 VIEWS.finance = () => {
   const Y = UI.finYear, m = UI.finMonth, isYear = m === 'year';
   const [a, b] = isYear ? [`${Y}-01-01`, `${Y}-12-31`] : monthRange(Y, m);
-  const tx = txBetween(a, b).sort((x, y) => y.date.localeCompare(x.date) || y.id - x.id);
+  const tx = txBetween(a, b).sort((x, y) => y.date.localeCompare(x.date) || ord(y) - ord(x));
   const inc = sum(tx.filter(x => x.type === 'income'), x => x.amount), exp = sum(tx.filter(x => x.type === 'expense'), x => x.amount);
   const mult = isYear ? 12 : 1;
   const expB = D().budgets.filter(x => x.type === 'expense');
@@ -1183,11 +1262,11 @@ VIEWS.finance = () => {
         <div class="card-head"><h2>Income vs expenses, ${Y}</h2>${legend([['Income', 'var(--series-1)'], ['Expenses', 'var(--series-2)']])}</div>
         ${barChart({ labels: MON3, fmt: compact, series: [{ name: 'Income', color: 'var(--series-1)', values: monthly.map(x => x[0]) }, { name: 'Expenses', color: 'var(--series-2)', values: monthly.map(x => x[1]) }], tips: monthly.map((x, i) => `${MONTHS[i]}\nIncome: ${money(x[0])}\nExpenses: ${money(x[1])}\nNet: ${money(x[0] - x[1])}`), emptyText: `No ${Y} transactions yet.` })}
         <details class="small" style="margin-top:8px"><summary class="muted">Show as table</summary>
-          <table class="num"><thead><tr><th>Month</th><th class="right">Income</th><th class="right">Expenses</th><th class="right">Net</th></tr></thead><tbody>${monthly.map((x, i) => `<tr><td>${MON3[i]}</td><td class="right">${money(x[0])}</td><td class="right">${money(x[1])}</td><td class="right">${money(x[0] - x[1])}</td></tr>`).join('')}</tbody></table></details>
+          <div class="table-wrap"><table class="num"><thead><tr><th>Month</th><th class="right">Income</th><th class="right">Expenses</th><th class="right">Net</th></tr></thead><tbody>${monthly.map((x, i) => `<tr><td>${MON3[i]}</td><td class="right">${money(x[0])}</td><td class="right">${money(x[1])}</td><td class="right">${money(x[0] - x[1])}</td></tr>`).join('')}</tbody></table></div></details>
       </div>
       <div class="card">
         <div class="card-head"><h2>Savings goals</h2><button class="btn ghost sm" data-act="newSavings">${I.plus} Add</button></div>
-        ${D().savings_goals.map(s => { const p = pct(+s.saved || 0, +s.target || 0); return `<div data-key="s${s.id}" style="padding:7px 0">
+        ${D().savings_goals.map(s => { const p = pct(+s.saved || 0, +s.target || 0); return `<div data-key="s${kid(s)}" style="padding:7px 0">
           <div class="row between small" style="margin-bottom:4px"><span class="clickable" data-act="editSavings" data-id="${s.id}"><b>${esc(s.name)}</b>${s.deadline ? `<span class="faint"> · by ${fmt(s.deadline, { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : ''}</span>
           <span class="row"><span class="num">${money(s.saved)} <span class="faint">/ ${money(s.target)}</span></span><button class="btn sm" data-act="addSaving" data-id="${s.id}">${I.plus} Add</button></span></div>${bar(p, p >= 1 ? 'good' : '')}</div>`; }).join('') || '<div class="empty">No savings goals yet.</div>'}
       </div>
@@ -1195,8 +1274,8 @@ VIEWS.finance = () => {
   </div>
   <div class="card">
     <div class="card-head"><h2>Transactions · ${label}</h2><span class="badge">${tx.length}</span></div>
-    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th class="right">Amount</th><th></th></tr></thead>
-    <tbody>${tx.map(x => `<tr class="clickable" data-key="x${x.id}" data-act="editTx" data-id="${x.id}"><td class="num">${fmt(x.date)}</td><td>${esc(x.description || '—')}</td><td>${esc(x.category || '')}</td><td class="muted">${esc(x.account || '')}</td>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="hide-sm">Account</th><th class="right">Amount</th><th></th></tr></thead>
+    <tbody>${tx.map(x => `<tr class="clickable" data-key="x${kid(x)}" data-act="editTx" data-id="${x.id}"><td class="num">${fmt(x.date)}</td><td class="clip-cell">${esc(x.description || '—')}</td><td>${esc(x.category || '')}</td><td class="muted hide-sm">${esc(x.account || '')}</td>
       <td class="right num"><b>${x.type === 'income' ? '+' : '−'}${money(x.amount)}</b></td><td class="right"><button class="btn ghost sm icon" data-act="delTx" data-id="${x.id}" aria-label="Delete">${I.trash}</button></td></tr>`).join('')
       || `<tr><td colspan="6" class="empty center">No transactions for ${label} yet.<br><button class="btn" data-act="newTx" style="margin-top:10px">${I.plus} Add the first one</button></td></tr>`}</tbody></table></div>
   </div>`;
@@ -1212,7 +1291,7 @@ VIEWS.business = () => {
   const active = D().clients.filter(c => c.stage === 'active');
   const monthsLeft = inYear(t) ? 12 - fromIso(t).getMonth() : (t < `${YEAR}` ? 12 : 0);
   const need = Math.max(0, target - revenue);
-  const invs = [...D().invoices].sort((a, b) => (b.issue_date || '').localeCompare(a.issue_date || '') || b.id - a.id);
+  const invs = [...D().invoices].sort((a, b) => (b.issue_date || '').localeCompare(a.issue_date || '') || ord(b) - ord(a));
   const statusChip = i => i.status === 'paid' ? '<span class="chip tag-good">✓ Paid</span>' : invoiceOverdue(i) ? '<span class="chip tag-bad">! Overdue</span>' : i.status === 'sent' ? '<span class="chip tag-accent">Sent</span>' : '<span class="chip">Draft</span>';
   return `
   <div class="page-head"><div><h1>Business</h1><p>Clients, pipeline, invoices and revenue for ${YEAR}.</p></div>
@@ -1230,14 +1309,14 @@ VIEWS.business = () => {
     ${stat('Open pipeline', money(sum(pipe, c => c.value)), `${pipe.length} lead${pipe.length === 1 ? '' : 's'} and proposals`)}
     ${stat('Active clients', active.length, money(sum(active, c => c.value)) + ' in active deals')}
   </div>
-  <div class="section-head"><h2>Pipeline</h2><span class="small faint">Drag a card to move it between stages</span></div>
+  <div class="section-head"><h2>Pipeline</h2><span class="small faint hover-only">Drag a card to move it between stages</span></div>
   <div class="kanban mb">
     ${STAGES.map(([k, l], si) => { const cs = D().clients.filter(c => c.stage === k); return `<div class="kcol" data-drop="stage:${k}">
       <div class="kcol-head"><span>${l} · ${cs.length}</span><span class="num">${cs.length ? compact(sum(cs, c => c.value)) : ''}</span></div>
-      ${cs.map(c => { const late = c.next_date && c.next_date < t && !['completed', 'lost'].includes(k); return `<div class="kcard" data-key="c${c.id}" draggable="true" data-drag="clients:${c.id}" data-act="editClient" data-id="${c.id}">
+      ${cs.map(c => { const late = c.next_date && c.next_date < t && !['completed', 'lost'].includes(k); return `<div class="kcard" data-key="c${kid(c)}" draggable="true" data-drag="clients:${c.id}" data-act="editClient" data-id="${c.id}">
         <b class="clip">${esc(c.name)}</b>${c.company ? `<span class="small muted clip">${esc(c.company)}</span>` : ''}
         ${c.value ? `<span class="small num">${money(c.value)}</span>` : ''}
-        ${c.next_step || c.next_date ? `<span><span class="chip ${late ? 'tag-bad' : ''}">${late ? '! ' : ''}${esc(c.next_step || 'Next step')}${c.next_date ? ` · ${relDate(c.next_date)}` : ''}</span></span>` : ''}
+        ${c.next_step || c.next_date ? `<span class="chip clip ${late ? 'tag-bad' : ''}">${late ? '! ' : ''}${c.next_date ? `${relDate(c.next_date)} · ` : ''}${esc(c.next_step || 'Next step')}</span>` : ''}
         <span class="move">
           ${si > 0 ? `<button class="btn ghost sm icon" data-act="moveClient" data-id="${c.id}" data-v="-1" aria-label="Move to ${STAGES[si - 1][1]}">${I.left}</button>` : '<span></span>'}
           ${si < STAGES.length - 1 ? `<button class="btn ghost sm icon" data-act="moveClient" data-id="${c.id}" data-v="1" aria-label="Move to ${STAGES[si + 1][1]}">${I.right}</button>` : ''}
@@ -1246,12 +1325,37 @@ VIEWS.business = () => {
   </div>
   <div class="card">
     <div class="card-head"><h2>Invoices</h2><span class="small faint">Marking an invoice paid also adds it to Finance as income</span></div>
-    <div class="table-wrap"><table><thead><tr><th>#</th><th>Client</th><th class="right">Amount</th><th>Issued</th><th>Due</th><th>Status</th><th></th></tr></thead>
-    <tbody>${invs.map(i => `<tr class="clickable" data-key="i${i.id}" data-act="editInvoice" data-id="${i.id}"><td>${esc(i.number || '—')}</td><td>${esc(clientName(i.client_id))}</td><td class="right num">${money(i.amount)}</td><td class="num">${i.issue_date ? fmt(i.issue_date) : '—'}</td><td class="num">${i.due_date ? fmt(i.due_date) : '—'}</td><td>${statusChip(i)}</td>
+    <div class="table-wrap"><table><thead><tr><th>#</th><th>Client</th><th class="right">Amount</th><th class="hide-sm">Issued</th><th>Due</th><th>Status</th><th></th></tr></thead>
+    <tbody>${invs.map(i => `<tr class="clickable" data-key="i${kid(i)}" data-act="editInvoice" data-id="${i.id}"><td>${esc(i.number || '—')}</td><td class="clip-cell">${esc(clientName(i.client_id))}</td><td class="right num">${money(i.amount)}</td><td class="num hide-sm">${i.issue_date ? fmt(i.issue_date) : '—'}</td><td class="num">${i.due_date ? fmt(i.due_date) : '—'}</td><td>${statusChip(i)}</td>
       <td class="right">${i.status === 'draft' ? `<button class="btn sm keep" data-act="invoiceSent" data-id="${i.id}">Mark sent</button>` : ''}${i.status === 'sent' ? `<button class="btn sm keep" data-act="invoicePaid" data-id="${i.id}">Mark paid</button>` : ''}</td></tr>`).join('')
       || `<tr><td colspan="7" class="empty center">No invoices yet.<br><button class="btn" data-act="newInvoice" style="margin-top:10px">${I.plus} Create an invoice</button></td></tr>`}</tbody></table></div>
   </div>`;
 };
+
+// Where the app and its database run, for the speed check.
+const VERCEL_REGIONS = { iad1: 'Washington, D.C.', cle1: 'Cleveland', pdx1: 'Portland', sfo1: 'San Francisco', gru1: 'São Paulo', fra1: 'Frankfurt', lhr1: 'London', cdg1: 'Paris', dub1: 'Dublin', arn1: 'Stockholm', bom1: 'Mumbai', sin1: 'Singapore', hnd1: 'Tokyo', kix1: 'Osaka', icn1: 'Seoul', hkg1: 'Hong Kong', syd1: 'Sydney', cpt1: 'Cape Town', dxb1: 'Dubai' };
+const DB_REGIONS = { 'us-east-1': ['N. Virginia', 'iad1'], 'us-east-2': ['Ohio', 'cle1'], 'us-west-2': ['Oregon', 'pdx1'], 'eu-central-1': ['Frankfurt', 'fra1'], 'eu-west-2': ['London', 'lhr1'], 'eu-west-1': ['Ireland', 'dub1'], 'ap-southeast-1': ['Singapore', 'sin1'], 'ap-southeast-2': ['Sydney', 'syd1'], 'ap-south-1': ['Mumbai', 'bom1'], 'ap-northeast-1': ['Tokyo', 'hnd1'], 'sa-east-1': ['São Paulo', 'gru1'] };
+function speedCard() {
+  const r = UI.speed;
+  let body = '<p class="muted">Changes show on screen at once and save in the background. This checks how long a save takes from this device, and whether the app and its database are close together.</p>';
+  if (r === 'checking') body = '<p class="muted">Checking…</p>';
+  else if (r?.error) body = `<p style="color:var(--bad)">${esc(r.error)}</p>`;
+  else if (r) {
+    const db = DB_REGIONS[r.db_region], want = db?.[1];
+    const app = !r.hosted ? 'This computer' : VERCEL_REGIONS[r.app_region] ? `${VERCEL_REGIONS[r.app_region]} (${r.app_region})` : (r.app_region || 'Unknown');
+    const where = r.database === 'sqlite' ? 'A file on this computer' : db ? `${db[0]} (${r.db_region})` : (r.db_region || 'Postgres');
+    const far = r.hosted && r.db_ms > 25 && r.app_region !== want;
+    body = `<div class="shortcuts num">
+        <span>This device to the app and back</span><b>${r.total} ms</b>
+        <span>The app runs in</span><b>${esc(app)}</b>
+        <span>The database is in</span><b>${esc(where)}</b>
+        <span>App to database and back</span><b style="${far ? 'color:var(--bad)' : ''}">${r.db_ms} ms</b></div>
+      ${far ? `<div class="banner" style="margin:0;background:var(--warn-soft)"><span><b>The app and the database are far apart.</b> Every save and load pays about ${Math.round(r.db_ms)} ms for it. In Vercel open Settings → Functions → Function Region, choose <b>${want ? `${VERCEL_REGIONS[want]} (${want})` : 'the region closest to your database'}</b>, then redeploy.</span></div>`
+        : r.total > 500 ? '<p class="small muted">The app and database are close together. What remains is the distance from this device to the app, plus a short wake-up if the planner has been idle for a few minutes.</p>'
+        : '<p class="small muted">This looks healthy.</p>'}`;
+  }
+  return `<div class="card stack" style="gap:14px"><div class="row between"><h2>Speed</h2><button class="btn sm" data-act="speedCheck" ${r === 'checking' ? 'disabled' : ''}>${r && r !== 'checking' ? 'Check again' : 'Check speed'}</button></div>${body}</div>`;
+}
 
 VIEWS.settings = () => `
   <div class="page-head"><div><h1>Settings</h1><p>${LOCAL ? 'Your planner data is stored in a SQLite database on this computer.' : 'Your planner data is stored in your own private database and protected by your password.'}</p></div>
@@ -1271,9 +1375,10 @@ VIEWS.settings = () => `
         <label class="btn">Restore from file<input type="file" accept="application/json,.json" data-change="import" hidden></label></div>
       ${LOCAL ? '<p class="small faint">The database file itself is <code>planner/data/planner.db</code></p>' : '<p class="small faint">Moving from the version on your computer? Download a backup there, then restore it here.</p>'}
     </div>
+    ${speedCard()}
     <div class="card stack">
       <div class="row between"><h2>Habits</h2><button class="btn ghost sm" data-act="newHabit">${I.plus} Add</button></div>
-      <div class="list">${D().habits.map(h => `<div class="item clickable" data-key="h${h.id}" data-act="editHabit" data-id="${h.id}"><span class="title">${esc(h.name)}</span>${h.archived ? '<span class="chip">Archived</span>' : ''}${areaChip(h.area)}</div>`).join('') || '<div class="empty">No habits.</div>'}</div>
+      <div class="list">${D().habits.map(h => `<div class="item clickable" data-key="h${kid(h)}" data-act="editHabit" data-id="${h.id}"><span class="title">${esc(h.name)}</span>${h.archived ? '<span class="chip">Archived</span>' : ''}${areaChip(h.area)}</div>`).join('') || '<div class="empty">No habits.</div>'}</div>
     </div>
     <div class="card stack">
       <div class="row between"><h2>Keyboard shortcuts</h2><button class="btn ghost sm" data-act="shortcuts">See all</button></div>
@@ -1285,31 +1390,41 @@ VIEWS.settings = () => `
 const ACT = {
   closeModal: () => closeModal(),
   reload: () => location.reload(),
+  speedCheck: async () => {
+    UI.speed = 'checking'; render();
+    try {
+      await api('GET', 'status');                               // the first call may include a wake-up; time the second
+      const t0 = performance.now(), r = await api('GET', 'status');
+      UI.speed = { ...r, total: Math.round(performance.now() - t0) };
+    } catch (e) { UI.speed = { error: e.message }; }
+    render();
+  },
   setYear: el => setYear(+el.dataset.v),
-  planYear: async el => { await setYear(+el.dataset.v); go('goals'); },
-  copyGoals: async () => {
+  planYear: el => { setYear(+el.dataset.v); go('goals'); },
+  copyGoals: () => {
     const prev = D().goals.filter(g => g.year === YEAR - 1 && g.status !== 'dropped');
     for (const g of prev) {
-      const ng = await api('POST', 'goals', { title: g.title, area: g.area, why: g.why, description: g.description, sort: g.sort, status: 'active', year: YEAR });
-      put('goals', ng);
-      for (const k of D().key_results.filter(k => k.goal_id === g.id)) put('key_results', await api('POST', 'key_results', { goal_id: ng.id, quarter: k.quarter, title: k.title, target: k.target, current: 0, unit: k.unit }));
+      const krs = D().key_results.filter(k => k.goal_id === g.id);
+      const ng = create('goals', { title: g.title, area: g.area, why: g.why, description: g.description, sort: g.sort, status: 'active', year: YEAR });
+      for (const k of krs) create('key_results', { goal_id: ng.id, quarter: k.quarter, title: k.title, target: k.target, current: 0, unit: k.unit });
     }
-    render(); toast(`${prev.length} goal${prev.length === 1 ? '' : 's'} copied from ${YEAR - 1}`);
+    toast(`${prev.length} goal${prev.length === 1 ? '' : 's'} copied from ${YEAR - 1}`);
   },
-  logout: async () => { await api('POST', 'logout'); location.reload(); },
+  logout: async () => { await whenSaved(); await api('POST', 'logout'); location.reload(); },
   palette: () => openPalette(),
+  more: () => openPalette('search', { quiet: true }),
   quickAddOpen: () => openPalette('add'),
   shortcuts: () => shortcutsModal(),
   pickDate: el => { const v = el.dataset.v, inp = el.closest('.field').querySelector('input'); inp.value = v === '' ? '' : v === 'w' ? addDays(mondayOf(today()), 7) : addDays(today(), +v); inp.focus(); },
-  setName: async () => { const el = $('[data-enter=setName]'); const v = el?.value.trim(); if (!v) return el?.focus(); await setSetting('name', v); render(); toast(`Nice to meet you, ${v}`); },
+  setName: () => { const el = $('[data-enter=setName]'); const v = el?.value.trim(); if (!v) return el?.focus(); setSetting('name', v); render(); toast(`Nice to meet you, ${v}`); },
   newTask: el => taskForm({ due_date: el.dataset.date || today() }),
   editTask: el => taskForm(byId('tasks', el.dataset.id)),
   delTask: el => softDelete('tasks', el.dataset.id, 'To-do'),
   snoozeTask: el => patchUndo('tasks', el.dataset.id, { due_date: addDays(today(), 1) }, 'Moved to tomorrow'),
-  overdueToToday: async () => {
-    const od = D().tasks.filter(isOverdue).filter(x => S.view !== 'tasks' || !UI.taskArea || x.area === UI.taskArea).map(x => [x.id, x.due_date]); if (!od.length) return;
-    await Promise.all(od.map(([id]) => api('PUT', `tasks/${id}`, { due_date: today() }).then(r => put('tasks', r)))); render();
-    toast(`${od.length} to-do${od.length > 1 ? 's' : ''} moved to today`, { action: 'Undo', onAction: async () => { await Promise.all(od.map(([id, d]) => api('PUT', `tasks/${id}`, { due_date: d }).then(r => put('tasks', r)))); render(); } });
+  overdueToToday: () => {
+    const od = D().tasks.filter(isOverdue).filter(x => S.view !== 'tasks' || !UI.taskArea || x.area === UI.taskArea).map(x => [x, x.due_date]); if (!od.length) return;
+    for (const [x] of od) patch('tasks', x.id, { due_date: today() });
+    toast(`${od.length} to-do${od.length > 1 ? 's' : ''} moved to today`, { action: 'Undo', onAction: () => { for (const [x, d] of od) patch('tasks', x.id, { due_date: d }); } });
   },
   taskFilter: el => { UI.taskFilter = el.dataset.v; render(); },
   taskArea: el => { UI.taskArea = el.dataset.v; render(); },
@@ -1326,15 +1441,24 @@ const ACT = {
     else d.setDate(d.getDate() + 7 * v);
     UI.calDate = iso(d); render();
   },
-  toggleHabit: async el => {
-    const r = await api('POST', 'habit_logs/toggle', { habit_id: +el.dataset.id, date: el.dataset.date });
-    if (r.done) D().habit_logs.push(r.row); else S.data.habit_logs = D().habit_logs.filter(l => l.id !== r.id);
+  toggleHabit: el => {
+    const hid = realId(el.dataset.id), date = el.dataset.date;
+    const find = () => D().habit_logs.find(l => l.habit_id === realId(hid) && l.date === date);
+    const cur = find(), done = !cur;
+    if (cur) S.data.habit_logs = D().habit_logs.filter(l => l !== cur); else D().habit_logs.push({ id: -(++tmpSeq), habit_id: hid, date });
     render();
+    enqueue(`habit_logs:${hid}|${date}`, () => api('POST', 'habit_logs/toggle', { habit_id: realId(hid), date, done }), (r, last) => {
+      if (!last) return false;                           // tapped again since; the later answer settles it
+      const loc = find();
+      if (r.done) { if (loc) { loc.id = r.row.id; return false; } D().habit_logs.push(r.row); return true; }
+      if (loc) { S.data.habit_logs = D().habit_logs.filter(l => l !== loc); return true; }
+      return false;
+    });
   },
   newHabit: () => habitForm(),
   editHabit: el => habitForm(byId('habits', el.dataset.id)),
-  habitMonth: el => { const d = new Date(UI.habitYear, UI.habitMonth + +el.dataset.v, 1); UI.habitYear = d.getFullYear(); UI.habitMonth = d.getMonth(); render(); },
-  habitNow: () => { UI.habitYear = new Date().getFullYear(); UI.habitMonth = new Date().getMonth(); render(); },
+  habitMonth: el => { const d = new Date(UI.habitYear, UI.habitMonth + +el.dataset.v, 1); UI.habitYear = d.getFullYear(); UI.habitMonth = d.getMonth(); render(); showToday(); },
+  habitNow: () => { UI.habitYear = new Date().getFullYear(); UI.habitMonth = new Date().getMonth(); render(); showToday(); },
   healthSet: el => { const h = healthFor(el.dataset.date), v = +el.dataset.v; upsert('health_logs', { date: el.dataset.date, [el.dataset.k]: h[el.dataset.k] == v ? null : v }); },
   healthStep: el => { const h = healthFor(el.dataset.date); upsert('health_logs', { date: el.dataset.date, [el.dataset.k]: Math.max(0, (+h[el.dataset.k] || 0) + +el.dataset.v) }); },
   editHealth: el => {
@@ -1373,18 +1497,18 @@ const ACT = {
   editInvoice: el => invoiceForm(byId('invoices', el.dataset.id)),
   invoiceSent: el => patch('invoices', el.dataset.id, { status: 'sent' }),
   invoicePaid: el => recordInvoicePaid(byId('invoices', el.dataset.id)),
-  theme: async el => { await setSetting('theme', el.dataset.v); applyTheme(); render(); },
-  toggleTheme: async () => { await setSetting('theme', isDark() ? 'light' : 'dark'); applyTheme(); render(); },
+  theme: el => { setSetting('theme', el.dataset.v); applyTheme(); render(); },
+  toggleTheme: () => { setSetting('theme', isDark() ? 'light' : 'dark'); applyTheme(); render(); },
 };
 const CHG = {
-  toggleTask: async el => {
+  toggleTask: el => {
     const done = el.checked, id = el.dataset.id;
-    await patch('tasks', id, { status: done ? 'done' : 'todo', done_at: done ? today() : null });
+    patch('tasks', id, { status: done ? 'done' : 'todo', done_at: done ? today() : null });
     if (done && S.view === 'tasks' && UI.taskFilter !== 'done' && UI.taskFilter !== 'today' && !modals.length) toast('To-do completed', { action: 'Undo', onAction: () => patch('tasks', id, { status: 'todo', done_at: null }) });
   },
   journal: el => upsert('journal', { date: el.dataset.date, [el.dataset.k]: el.value }),
   health: el => upsert('health_logs', { date: el.dataset.date, [el.dataset.k]: el.value === '' ? null : Number(el.value) }),
-  setting: async el => { await setSetting(el.dataset.k, el.value); render(); },
+  setting: el => { setSetting(el.dataset.k, el.value); render(); },
   krCurrent: el => patch('key_results', el.dataset.id, { current: el.value === '' ? 0 : Number(el.value) }),
   budgetField: el => patch('budgets', el.dataset.id, { [el.dataset.k]: el.dataset.k === 'monthly_amount' ? Number(el.value || 0) : el.value }),
   finMonth: el => { UI.finMonth = el.value === 'year' ? 'year' : +el.value; render(); },
@@ -1392,7 +1516,7 @@ const CHG = {
   import: async el => {
     const f = el.files[0]; if (!f) return;
     if (!confirm('Restore from this backup? All current planner data will be replaced.')) { el.value = ''; return; }
-    try { await api('POST', 'import', JSON.parse(await f.text())); await loadAll(); pickYear(); applyTheme(); render(); toast('Backup restored'); }
+    try { await whenSaved(); await api('POST', 'import', JSON.parse(await f.text())); await loadAll(); pickYear(); applyTheme(); render(); toast('Backup restored'); }
     catch (e) { toast('Restore failed: ' + e.message, { kind: 'error' }); }
     el.value = '';
   },
@@ -1422,8 +1546,8 @@ function sidebar() {
   const badge = k => k === 'tasks' && od ? `<span class="badge bad" title="${od} overdue">${od}</span>` : k === 'today' && td ? `<span class="badge" title="${td} due today">${td}</span>` : '';
   return `<div class="brand"><b>Planner</b>${yearStepper()}</div>
     <button class="search-btn" data-act="palette" aria-label="Search">${I.search}<span>Search or jump to…</span><kbd>${MOD}K</kbd></button>
-    <nav class="nav" aria-label="Main">${NAV.map(([k, l, ic]) => `${k === 'settings' ? '<div class="sep"></div>' : ''}<a href="#/${k}" class="${S.view === k ? 'active' : ''} ${MOBILE_TABS.includes(k) ? '' : 'm-hide'}" ${S.view === k ? 'aria-current="page"' : ''}>${ic}<span>${l.replace(' & Health', '<span class="m-hide"> & Health</span>')}</span>${badge(k)}</a>`).join('')}
-      <button class="more" data-act="palette">${I.more}<span>More</span></button></nav>
+    <nav class="nav" aria-label="Main">${NAV.map(([k, l, ic]) => `${k === 'settings' ? '<div class="sep"></div>' : ''}<a href="#/${k}" data-label="${l}" class="${S.view === k ? 'active' : ''} ${MOBILE_TABS.includes(k) ? '' : 'm-hide'}" ${S.view === k ? 'aria-current="page"' : ''}>${ic}<span>${l.replace(' & Health', '<span class="m-hide"> & Health</span>')}</span>${badge(k)}</a>`).join('')}
+      <button class="more" data-act="more">${I.more}<span>More</span></button></nav>
     <div class="foot"><div class="small muted">${status}</div><div class="yearbar"><i style="width:${clamp(day / n, 0, 1) * 100}%"></i></div>
       <div class="row between"><span id="sync" class="sync ${S.sync}">${S.sync === 'saving' ? 'Saving…' : S.sync === 'error' ? 'Not saved' : 'All changes saved'}</span>
       <button class="btn ghost sm icon" data-act="toggleTheme" aria-label="Switch theme" data-tip="${isDark() ? 'Light theme' : 'Dark theme'}">${isDark() ? I.today : I.moon}</button></div></div>`;
@@ -1441,11 +1565,17 @@ function render(fresh = false) {
   if (fresh) { main.classList.remove('view-in'); void main.offsetWidth; main.classList.add('view-in'); }
   refreshModals(); growAll();
 }
+function showToday() {
+  const wrap = $('#main .habit-grid')?.closest('.table-wrap'), cell = $('#main .habit-grid .dh.t');
+  if (!wrap || wrap.scrollWidth <= wrap.clientWidth) return;
+  wrap.scrollLeft = cell ? Math.max(0, cell.offsetLeft - wrap.clientWidth + cell.offsetWidth * 3) : 0;
+}
 function route() {
   const v = location.hash.replace(/^#\/?/, '') || 'today';
   S.view = VIEWS[v] ? v : 'today';
   document.title = `${NAV.find(n => n[0] === S.view)[1]} · Planner`;
   render(true); window.scrollTo(0, 0);
+  if (S.view === 'habits') showToday();
 }
 function go(v) { if (S.view === v) render(); else location.hash = '#/' + v; }
 

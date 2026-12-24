@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -239,6 +240,10 @@ class SqliteDB:
     def script(self, sql):
         self.conn.executescript(sql)
 
+    @contextmanager
+    def tx(self):
+        yield   # a SQLite request is already one transaction
+
 
 class PgDB:
     pg = True
@@ -257,6 +262,9 @@ class PgDB:
     def script(self, sql):
         self.conn.execute(sql)
 
+    def tx(self):
+        return self.conn.transaction()
+
 
 _lock = threading.RLock()
 _pg_conn = None
@@ -266,8 +274,10 @@ _ready = False
 def _pg_connect():
     import psycopg
     from psycopg.rows import dict_row
+    # autocommit: an ordinary save is one statement and one trip to the database (a transaction
+    # would add two more: BEGIN and COMMIT). Multi-statement work asks for a transaction with db.tx().
     # prepare_threshold=None: no server-side prepared statements, so pooled (PgBouncer) connections work.
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row, prepare_threshold=None, connect_timeout=15, autocommit=True)
 
 
 def _drop_pg():
@@ -282,7 +292,7 @@ def _drop_pg():
 
 @contextmanager
 def open_db():
-    """One transaction: commits if the block succeeds, rolls back if it raises."""
+    """A database handle for one request. SQLite: one transaction. Postgres: autocommit, see _pg_connect."""
     global _pg_conn, _ready
     if USE_PG:
         with _lock:   # one warm connection per server instance, one request at a time
@@ -291,15 +301,12 @@ def open_db():
             db = PgDB(_pg_conn)
             try:
                 if not _ready:
-                    _prepare(db)
-                    _pg_conn.commit()
+                    with db.tx():
+                        _prepare(db)
                     _ready = True
                 yield db
-                _pg_conn.commit()
             except BaseException:
-                try:
-                    _pg_conn.rollback()
-                except Exception:
+                if _pg_conn is not None and (_pg_conn.closed or _pg_conn.broken):
                     _drop_pg()
                 raise
     else:
@@ -602,6 +609,15 @@ def _dispatch(db, method, parts, body):
         data["_auth"] = auth_enabled()
         return _json(data)
 
+    if parts == ["status"] and method == "GET":   # for the speed check in Settings
+        trips = []
+        for _ in range(3):
+            start = time.perf_counter()
+            db.q("SELECT 1 AS ok")
+            trips.append((time.perf_counter() - start) * 1000)
+        return _json({"app_region": os.environ.get("VERCEL_REGION") or "", "hosted": ON_VERCEL,
+                      "database": "postgres" if db.pg else "sqlite", "db_region": _db_region(), "db_ms": round(min(trips), 1)})
+
     if parts == ["export"] and method == "GET":
         data = _all(db)
         data["_meta"] = {"app": "planner", "version": SCHEMA_VERSION}
@@ -612,15 +628,16 @@ def _dispatch(db, method, parts, body):
         data = _body_json(body)
         if (data.get("_meta") or {}).get("app") not in ("planner", "planner-2027"):
             raise HttpError(400, "That is not a planner backup file.")
-        for t in reversed(TABLE_ORDER):
-            db.q("DELETE FROM %s" % t)
-        for t in TABLE_ORDER:
-            cols = ["id", "created_at"] + TABLES[t]["cols"]
-            sql = "INSERT INTO %s (%s) VALUES (%s)" % (t, ",".join(cols), ",".join("?" * len(cols)))
-            db.many(sql, [[r.get(c) for c in cols] for r in data.get(t) or [] if isinstance(r, dict)])
-            if db.pg:   # continue numbering after the restored ids
-                db.q("SELECT setval(pg_get_serial_sequence('%s', 'id'), COALESCE((SELECT MAX(id) FROM %s), 0) + 1, false)" % (t, t))
-        _upgrade(db)   # backups made by an older version
+        with db.tx():   # all or nothing: a backup that fails part-way leaves the existing data untouched
+            for t in reversed(TABLE_ORDER):
+                db.q("DELETE FROM %s" % t)
+            for t in TABLE_ORDER:
+                cols = ["id", "created_at"] + TABLES[t]["cols"]
+                sql = "INSERT INTO %s (%s) VALUES (%s)" % (t, ",".join(cols), ",".join("?" * len(cols)))
+                db.many(sql, [[r.get(c) for c in cols] for r in data.get(t) or [] if isinstance(r, dict)])
+                if db.pg:   # continue numbering after the restored ids
+                    db.q("SELECT setval(pg_get_serial_sequence('%s', 'id'), COALESCE((SELECT MAX(id) FROM %s), 0) + 1, false)" % (t, t))
+            _upgrade(db)   # backups made by an older version
         return _json({"ok": True})
 
     if not parts or parts[0] not in TABLES or len(parts) > 2:
@@ -631,10 +648,15 @@ def _dispatch(db, method, parts, body):
     if method == "POST" and rid == "toggle" and table == "habit_logs":
         b = _body_json(body)
         key = (int(b["habit_id"]), str(b["date"]))
-        gone = db.q("DELETE FROM habit_logs WHERE habit_id=? AND date=? RETURNING id", key)
-        if gone:
-            return _json({"done": False, "id": gone[0]["id"]})
-        return _json({"done": True, "row": db.q("INSERT INTO habit_logs(habit_id, date) VALUES (?,?) RETURNING *", key)[0]})
+        want = b.get("done")   # True / False sets that state; left out, it flips
+        if want is not True:
+            gone = db.q("DELETE FROM habit_logs WHERE habit_id=? AND date=? RETURNING id", key)
+            if gone or want is False:
+                return _json({"done": False, "id": gone[0]["id"] if gone else None})
+        rows = db.q("INSERT INTO habit_logs(habit_id, date) VALUES (?,?) ON CONFLICT (habit_id, date) DO NOTHING RETURNING *", key)
+        if not rows:
+            rows = db.q("SELECT * FROM habit_logs WHERE habit_id=? AND date=?", key)
+        return _json({"done": True, "row": rows[0]})
 
     if rid is not None:
         if not rid.isdigit():
@@ -681,6 +703,13 @@ def _dispatch(db, method, parts, body):
         return _json({"ok": True})
 
     raise HttpError(405, "Method not allowed.")
+
+
+def _db_region():
+    """The cloud region in a hosted database address, e.g. ap-southeast-1. Not a secret."""
+    host = urlparse(DATABASE_URL).hostname or "" if USE_PG else ""
+    m = re.search(r"\.([a-z]{2}-[a-z]+-\d)\.aws\.|\.([a-z]+[a-z0-9]*)\.azure\.", host)
+    return (m.group(1) or m.group(2)) if m else ""
 
 
 def describe():
