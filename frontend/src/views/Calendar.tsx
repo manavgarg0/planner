@@ -1,9 +1,9 @@
 import { DOW, MONTHS, addDays, daysBetween, daysInMonth, fmt, fromIso, isoWeek, iso, mondayOf, pad, today } from '../lib/dates';
 import { areaColor } from '../lib/format';
-import { S, UI, eventsOn, kid, refresh, tasksOn, toggleTask } from '../lib/store';
+import { S, UI, eventDays, eventsOn, kid, refresh, tasksOn, toggleTask } from '../lib/store';
 import { dayModal } from '../dialogs';
 import { eventForm, taskForm } from '../forms';
-import { QuickAdd } from '../ui/bits';
+import { QuickAdd, RepeatMark } from '../ui/bits';
 import { draggable, dropZone } from '../ui/dnd';
 import { Icon } from '../ui/icons';
 
@@ -18,7 +18,8 @@ export const calToday = () => { UI.calDate = today(); refresh(); };
 
 function YearView({ y }: { y: number }) {
   const t = today();
-  const marked = new Set([...S.data.events.map(e => e.date), ...S.data.tasks.filter(x => x.due_date && x.status !== 'done').map(x => x.due_date)]);
+  const marked = eventDays(`${y}-01-01`, `${y}-12-31`);
+  for (const x of S.data.tasks) if (x.due_date && x.status !== 'done') marked.add(x.due_date);
   return (
     <div className="year-grid">{MONTHS.map((mn, mi) => {
       const lead = (new Date(y, mi, 1).getDay() + 6) % 7, n = daysInMonth(y, mi);
@@ -45,8 +46,8 @@ function MonthView({ y, m }: { y: number; m: number }) {
       {Array.from({ length: weeks * 7 }, (_, i) => {
         const ds = addDays(start, i), dd = fromIso(ds);
         const items = [
-          ...eventsOn(ds).map(e => <div key={'e' + kid(e)} className="ev" {...draggable('events', e.id)} style={{ borderLeftColor: areaColor(e.area) }}>{e.start_time ? <><span className="faint">{e.start_time}</span> </> : null}{e.title}</div>),
-          ...tasksOn(ds).map(x => <div key={'t' + kid(x)} className={`ev task ${x.status === 'done' ? 'done' : ''}`} {...draggable('tasks', x.id)}>{x.status === 'done' ? '✓' : '○'} {x.title}</div>),
+          ...eventsOn(ds).map(e => <div key={'e' + kid(e)} className="ev" {...(e.repeat ? {} : draggable('events', e.id))} style={{ borderLeftColor: areaColor(e.area) }}>{e.start_time ? <><span className="faint">{e.start_time}</span> </> : null}{e.title}</div>),
+          ...tasksOn(ds).map(x => <div key={'t' + kid(x)} className={`ev task ${x.status === 'done' ? 'done' : ''}`} {...draggable('tasks', x.id)}>{x.status === 'done' ? '✓' : '○'} {x.due_time ? <><span className="faint">{x.due_time}</span> </> : null}{x.title}</div>),
         ];
         return <div key={ds} className={`cell ${dd.getMonth() !== m ? 'out' : ''} ${i % 7 > 4 ? 'wknd' : ''}`} data-act="openDay" data-date={ds} onClick={() => dayModal(ds)} {...dropZone('date', ds)}>
           <span className={`dnum ${ds === t ? 'today-mark' : ''}`}>{dd.getDate()}</span>
@@ -55,7 +56,6 @@ function MonthView({ y, m }: { y: number; m: number }) {
         </div>;
       })}
     </div>
-    <p className="small faint" style={{ marginTop: 10 }}>Open a day to see and add to it.<span className="hover-only"> Drag a to-do or event to another day to move it.</span></p>
   </>;
 }
 
@@ -66,10 +66,10 @@ function WeekView({ start }: { start: string }) {
       const ds = addDays(start, i);
       return <div key={ds} className={`week-col ${ds === t ? 'is-today' : ''}`} {...dropZone('date', ds)}>
         <div className="clickable" data-act="openDay" data-date={ds} onClick={() => dayModal(ds)}><div className="wd">{w}</div><div className="wn">{fromIso(ds).getDate()}</div></div>
-        {eventsOn(ds).map(e => <div key={'e' + kid(e)} className="ev clickable" {...draggable('events', e.id)} style={{ borderLeftColor: areaColor(e.area) }} data-act="editEvent" data-id={e.id} onClick={() => eventForm(e)}>{e.start_time ? <><span className="faint">{e.start_time}</span> </> : null}{e.title}</div>)}
+        {eventsOn(ds).map(e => <div key={'e' + kid(e)} className="ev clickable" {...(e.repeat ? {} : draggable('events', e.id))} style={{ borderLeftColor: areaColor(e.area) }} data-act="editEvent" data-id={e.id} onClick={() => eventForm(e)}>{e.start_time ? <><span className="faint">{e.start_time}</span> </> : null}{e.title}<RepeatMark repeat={e.repeat} /></div>)}
         {tasksOn(ds).map(x => { const done = x.status === 'done'; return <div key={'t' + kid(x)} className={`wtask ${done ? 'done' : ''}`} {...draggable('tasks', x.id)}>
           <input type="checkbox" className={`check p${done ? 2 : (x.priority || 2)}`} data-change="toggleTask" data-id={x.id} checked={done} onChange={e => toggleTask(x.id, e.currentTarget.checked)} aria-label="Mark done" />
-          <span className="clickable" data-act="editTask" data-id={x.id} onClick={() => taskForm(x)}>{x.title}</span></div>; })}
+          <span className="clickable" data-act="editTask" data-id={x.id} onClick={() => taskForm(x)}>{x.due_time ? <><span className="faint">{x.due_time}</span> </> : null}{x.title}<RepeatMark repeat={x.repeat} /></span></div>; })}
         <QuickAdd date={ds} placeholder="Add to-do" small />
       </div>;
     })}</div>

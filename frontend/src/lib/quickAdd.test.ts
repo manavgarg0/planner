@@ -25,6 +25,21 @@ describe('quick add', () => {
     expect(parseQuick('Read sun tzu')).toMatchObject({ title: 'Read sun tzu', due_date: undefined });
     expect(parseQuick('tomorrow')).toMatchObject({ title: 'tomorrow', due_date: undefined });
   });
+  it('reads a time and a repeat', () => {
+    expect(parseQuick('Call Priya tomorrow at 5pm')).toMatchObject({ title: 'Call Priya', due_date: addDays(today(), 1), due_time: '17:00' });
+    expect(parseQuick('Standup 9:30am every weekday')).toMatchObject({ title: 'Standup', due_time: '09:30', repeat: 'weekdays' });
+    expect(parseQuick('Pay rent 5 jan 2027 monthly')).toMatchObject({ title: 'Pay rent', due_date: '2027-01-05', repeat: 'monthly' });
+    expect(parseQuick('Gym 18:15 today')).toMatchObject({ title: 'Gym', due_date: today(), due_time: '18:15' });
+  });
+  it('leaves numbers and ordinary words in the title', () => {
+    const plain = parseQuick('Buy 2 chairs');
+    expect(plain.title).toBe('Buy 2 chairs');
+    expect(plain.due_time).toBeUndefined();
+    expect(plain.repeat).toBeUndefined();
+    expect(parseQuick('weekly').title).toBe('weekly');
+    expect(parseQuick('weekly').repeat).toBeUndefined();
+    expect(parseQuick('Meet at 25pm').title).toBe('Meet at 25pm');
+  });
   it('treats "someday" as no date', () => {
     expect(parseQuick('Dream someday')).toMatchObject({ title: 'Dream', due_date: null });
   });

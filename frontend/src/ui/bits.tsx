@@ -1,49 +1,95 @@
 // Small pieces used on several pages.
 import { useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { addDays, relDate, today } from '../lib/dates';
-import { areaColor, clamp } from '../lib/format';
+import { addDays, mondayOf, relDate, repeatLabel, today } from '../lib/dates';
+import { areaColor } from '../lib/format';
 import { parseQuick } from '../lib/quickAdd';
-import { S, UI, YEAR, activeHabits, healthFor, isOverdue, journalFor, kid, patchUndo, quickCreate, setYear, softDelete, streak, toggleHabit, toggleTask, upsert } from '../lib/store';
+import { S, UI, YEAR, activeHabits, byId, healthFor, isOverdue, journalFor, kid, patchUndo, quickCreate, reorderTasks, setYear, softDelete, streak, taskSort, toggleHabit, toggleTask, upsert } from '../lib/store';
 import { getToasts, subscribeToasts, toast } from '../lib/toast';
 import type { HealthLog, Journal, PlanEvent, Task } from '../lib/types';
 import { eventForm, taskForm } from '../forms';
+import { draggable, reorderTarget } from './dnd';
 import { Synced } from './fields';
 import { Icon } from './icons';
-import { modalCount } from './modal';
+import { ModalHead, closeModal, modalCount, openModal } from './modal';
 
 export function AreaChip({ area }: { area?: string | null }) {
   return area ? <span className="chip"><span className="dot" style={{ background: areaColor(area) }} />{area}</span> : null;
 }
+/** The small mark after the title of something that repeats. */
+export const RepeatMark = ({ repeat }: { repeat?: string | null }) =>
+  repeat ? <span className="rep" title={repeatLabel(repeat)} aria-label={repeatLabel(repeat)}><Icon name="repeat" /></span> : null;
 
-export function TaskRow({ t, showDate = true }: { t: Task; showDate?: boolean }) {
+/**
+ * One to-do. Give it `list` (the open to-dos it is shown with, in order) and it can be
+ * dragged to a new place among them.
+ */
+export function TaskRow({ t, showDate = true, list }: { t: Task; showDate?: boolean; list?: Task[] }) {
   const done = t.status === 'done';
+  const order = !done && list && list.length > 1 ? list : undefined;
   const tick = (now: boolean) => {
-    toggleTask(t.id, now);
+    const said = toggleTask(t.id, now);
     // On lists where a finished to-do disappears, offer a way back.
-    if (now && S.view === 'tasks' && UI.taskFilter !== 'done' && UI.taskFilter !== 'today' && !modalCount()) toast('To-do completed', { action: 'Undo', onAction: () => toggleTask(t.id, false) });
+    if (!said && now && S.view === 'tasks' && UI.taskFilter !== 'done' && UI.taskFilter !== 'today' && !modalCount()) toast('To-do completed', { action: 'Undo', onAction: () => { toggleTask(t.id, false); } });
   };
   return (
-    <div className={`item task ${done ? 'done' : ''}`}>
+    <div className={`item task ${done ? 'done' : ''}`} {...(order ? { ...draggable('tasks', t.id), ...reorderTarget(t.id, order) } : {})}>
       <input type="checkbox" className={`check p${done ? 2 : (t.priority || 2)}`} data-change="toggleTask" data-id={t.id} checked={done} onChange={e => tick(e.currentTarget.checked)} aria-label={`Mark ${t.title} done`} />
       <div className="tbody">
-        <span className="title clickable" data-act="editTask" data-id={t.id} onClick={() => taskForm(t)}>{t.title}{t.notes ? <> <span className="note-dot" title="Has notes">≡</span></> : null}</span>
-        <span className="tmeta">{showDate && t.due_date ? <span className={`chip ${isOverdue(t) ? 'tag-bad' : ''}`}>{relDate(t.due_date)}</span> : null}<AreaChip area={t.area} /></span>
+        <span className="title clickable" data-act="editTask" data-id={t.id} onClick={() => taskForm(t)}>{t.title}<RepeatMark repeat={t.repeat} />{t.notes ? <> <span className="note-dot" title="Has notes">≡</span></> : null}</span>
+        <span className="tmeta">
+          {t.due_time ? <span className="chip num">{t.due_time}</span> : null}
+          {showDate && t.due_date ? <span className={`chip ${isOverdue(t) ? 'tag-bad' : ''}`}>{relDate(t.due_date)}</span> : null}
+          <AreaChip area={t.area} /></span>
       </div>
       <div className="actions">
         {done ? null : <button className="btn ghost sm icon" data-act="snoozeTask" data-id={t.id} data-tip="Move to tomorrow" aria-label="Move to tomorrow" onClick={() => patchUndo('tasks', t.id, { due_date: addDays(today(), 1) }, 'Moved to tomorrow')}><Icon name="later" /></button>}
         <button className="btn ghost sm icon" data-act="delTask" data-id={t.id} data-tip="Delete" aria-label="Delete" onClick={() => softDelete('tasks', t.id, 'To-do')}><Icon name="trash" /></button>
       </div>
+      <button className="btn ghost sm icon row-more" data-act="taskMenu" data-id={t.id} aria-label={`More for ${t.title}`} onClick={() => taskMenu(t.id, order)}><Icon name="more" /></button>
     </div>
   );
 }
 
-export function EventRow({ e, showDate = false }: { e: PlanEvent; showDate?: boolean }) {
-  const when = showDate ? `${relDate(e.date)}${e.start_time ? ' · ' + e.start_time : ''}` : (e.start_time ? `${e.start_time}${e.end_time ? '–' + e.end_time : ''}` : 'All day');
+/** What you can do to a to-do without opening its form. On a phone this stands in for hover buttons and dragging. */
+export function taskMenu(id: number, list?: Task[]) {
+  openModal(() => {
+    const t = byId('tasks', id);
+    if (!t) return <ModalHead title="To-do" />;
+    const done = t.status === 'done';
+    const live = list ? [...list].sort(taskSort) : [], at = live.findIndex(x => x.id === t.id);
+    const moveTo = (due: string | null, msg: string) => { closeModal(); if ((t.due_date || null) !== due) patchUndo('tasks', t.id, { due_date: due }, msg); };
+    const days: [string, string | null, string][] = [
+      ['Today', today(), 'Moved to today'], ['Tomorrow', addDays(today(), 1), 'Moved to tomorrow'],
+      ['Next week', addDays(mondayOf(today()), 7), 'Moved to next week'], ['No date', null, 'Date removed'],
+    ];
+    return <>
+      <ModalHead title={t.title} sub={[t.due_date ? relDate(t.due_date) : 'No date', t.due_time, repeatLabel(t.repeat)].filter(Boolean).join(' · ')} />
+      <div className="modal-body">
+        {done ? null : <div className="field"><span className="flabel">Move to</span>
+          <div className="quick">{days.map(([label, due, msg]) =>
+            <button key={label} className={`chip ${(t.due_date || null) === due ? 'on' : ''}`} data-act="menuDate" data-v={label} onClick={() => moveTo(due, msg)}>{label}</button>)}</div></div>}
+        {at >= 0 && live.length > 1 ? <div className="field"><span className="flabel">Order in this list</span>
+          <div className="row">
+            <button className="btn" data-act="menuUp" disabled={at === 0} onClick={() => reorderTasks(live, t.id, live[at - 1].id)}><Icon name="up" /> Move up</button>
+            <button className="btn" data-act="menuDown" disabled={at === live.length - 1} onClick={() => reorderTasks(live, t.id, live[at + 1].id)}><Icon name="down" /> Move down</button>
+          </div></div> : null}
+      </div>
+      <div className="modal-foot">
+        <button className="btn ghost danger" data-act="menuDelete" onClick={() => { closeModal(); softDelete('tasks', t.id, 'To-do'); }}><Icon name="trash" /> Delete</button>
+        <button className="btn" data-act="menuEdit" onClick={() => { closeModal(); taskForm(t); }}><Icon name="edit" /> Edit</button>
+      </div>
+    </>;
+  });
+}
+
+/** `date` is the day this row stands for, when a repeating event is listed away from its first day. */
+export function EventRow({ e, showDate = false, date }: { e: PlanEvent; showDate?: boolean; date?: string }) {
+  const when = showDate ? `${relDate(date || e.date)}${e.start_time ? ' · ' + e.start_time : ''}` : (e.start_time ? `${e.start_time}${e.end_time ? '–' + e.end_time : ''}` : 'All day');
   return (
     <div className="item clickable" data-act="editEvent" data-id={e.id} onClick={() => eventForm(e)}>
       <span className="area-dot" style={{ background: areaColor(e.area) }} />
-      <span className="title">{e.title}</span><span className="small num muted">{when}</span>
+      <span className="title">{e.title}<RepeatMark repeat={e.repeat} /></span><span className="small num muted">{when}</span>
     </div>
   );
 }
@@ -63,23 +109,18 @@ export function HabitChips({ date }: { date: string }) {
 type JournalKey = 'top1' | 'top2' | 'top3' | 'highlight' | 'gratitude' | 'notes';
 const saveJournal = (date: string, k: JournalKey, v: string) => upsert('journal', { date, [k]: v } as Partial<Journal> & { date: string });
 
-export function JournalFields({ date, compact }: { date: string; compact?: boolean }) {
+/** The journal for one day. The three "priorities" lines are shown only for a day that has them: to-dos do that job now. */
+export function JournalFields({ date }: { date: string }) {
   const j = journalFor(date);
   const line = (k: JournalKey, ph: string) =>
     <Synced key={date + k} type="text" className="w100" placeholder={ph} value={j[k]} auto onSave={v => saveJournal(date, k, v)} data-change="journal" data-k={k} data-date={date} aria-label={ph} />;
   return <>
-    {compact ? null : <div className="field"><span className="flabel">Top 3 priorities</span>{line('top1', 'Priority 1')}{line('top2', 'Priority 2')}{line('top3', 'Priority 3')}</div>}
+    {j.top1 || j.top2 || j.top3 ? <div className="field"><span className="flabel">Top 3 priorities</span>{line('top1', 'Priority 1')}{line('top2', 'Priority 2')}{line('top3', 'Priority 3')}</div> : null}
     <label className="field"><span className="flabel">Highlight of the day</span>{line('highlight', 'What made today good?')}</label>
     <label className="field"><span className="flabel">Grateful for</span>{line('gratitude', 'One thing you are grateful for')}</label>
     <label className="field"><span className="flabel">Notes</span>
       <Synced key={date + 'notes'} multiline auto value={j.notes} onSave={v => saveJournal(date, 'notes', v)} data-change="journal" data-k="notes" data-date={date} placeholder="Thoughts, lessons, ideas…" /></label>
   </>;
-}
-export function TopThree({ date }: { date: string }) {
-  const j = journalFor(date);
-  return <div className="stack" style={{ gap: 8 }}>{(['top1', 'top2', 'top3'] as const).map((k, i) =>
-    <div className="row" key={k}><b className="faint num" style={{ width: 14 }}>{i + 1}</b>
-      <Synced key={date + k} type="text" className="grow" placeholder={`Priority ${i + 1}`} value={j[k]} auto onSave={v => saveJournal(date, k, v)} data-change="journal" data-k={k} data-date={date} aria-label={`Priority ${i + 1}`} /></div>)}</div>;
 }
 
 type HealthKey = 'sleep_hours' | 'water' | 'workout_min' | 'steps' | 'weight' | 'mood' | 'energy';
@@ -114,9 +155,11 @@ export function HealthFields({ date }: { date: string }) {
 /** What the plain-words parser understood, shown while you type. */
 export function QuickChips({ text, defDate }: { text: string; defDate?: string | null }) {
   const p = parseQuick(text); if (!p.title) return null;
-  const d = p.due_date !== undefined ? p.due_date : (defDate || null);
+  const d = p.due_date !== undefined ? p.due_date : (defDate || (p.repeat ? today() : null));
   return <>
     {d ? <span className={`chip ${p.due_date ? 'tag-accent' : ''}`}>{relDate(d)}</span> : <span className="chip">No date</span>}
+    {p.due_time ? <span className="chip tag-accent num">{p.due_time}</span> : null}
+    {p.repeat ? <span className="chip tag-accent">{repeatLabel(p.repeat)}</span> : null}
     {p.priority === 1 ? <span className="chip tag-bad">High</span> : p.priority === 3 ? <span className="chip">Low</span> : null}
     <AreaChip area={p.area} />
   </>;
@@ -141,6 +184,11 @@ export function QuickAdd({ date, placeholder, small }: { date?: string | null; p
 export function Stat({ label, value, sub }: { label: ReactNode; value: ReactNode; sub?: ReactNode }) {
   return <div className="card stat"><div className="label">{label}</div><div className="value">{value}</div>{sub ? <div className="sub">{sub}</div> : null}</div>;
 }
+/** A page's headline figures in one card: side by side on a wide screen, a short list on a phone. */
+export function Summary({ items }: { items: { label: ReactNode; value: ReactNode; sub?: ReactNode }[] }) {
+  return <div className="card summary mb">{items.map((x, i) =>
+    <div key={i}><div className="label">{x.label}</div><div className="value">{x.value}</div>{x.sub ? <div className="sub">{x.sub}</div> : null}</div>)}</div>;
+}
 export function Bar({ p, cls = '' }: { p: number; cls?: string }) {
   return <div className={`bar ${cls}`}><i style={{ width: `${Math.round(p * 100)}%` }} /></div>;
 }
@@ -149,19 +197,17 @@ export function Ring({ p, color = 'var(--accent)', size = 42, w = 5 }: { p: numb
   return (
     <svg className="ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
       <circle cx={h} cy={h} r={r} fill="none" stroke="var(--surface-2)" strokeWidth={w} />
-      <circle cx={h} cy={h} r={r} fill="none" stroke={color} strokeWidth={w} strokeLinecap="round" strokeDasharray={c.toFixed(2)} strokeDashoffset={(c * (1 - clamp(p, 0, 1))).toFixed(2)} transform={`rotate(-90 ${h} ${h})`} />
+      <circle cx={h} cy={h} r={r} fill="none" stroke={color} strokeWidth={w} strokeLinecap="round" strokeDasharray={c.toFixed(2)} strokeDashoffset={(c * (1 - Math.max(0, Math.min(1, p)))).toFixed(2)} transform={`rotate(-90 ${h} ${h})`} />
     </svg>
   );
 }
-export function Glance({ href, p, label, value, color }: { href: string; p: number; label: ReactNode; value: ReactNode; color?: string }) {
-  return <a className="card glance" href={href}><Ring p={p} color={color} /><div><div className="label">{label}</div><div className="value">{value}</div></div></a>;
-}
-export function YearStepper() {
+/** Steps a year back and forward. With no props it changes the year being planned (Goals). */
+export function YearStepper({ year = YEAR, onChange = setYear }: { year?: number; onChange?: (y: number) => void }) {
   return (
     <span className="year-step">
-      <button className="btn ghost sm icon" data-act="setYear" data-v={YEAR - 1} aria-label={`Go to ${YEAR - 1}`} data-tip={String(YEAR - 1)} onClick={() => setYear(YEAR - 1)}><Icon name="left" /></button>
-      <b className="num">{YEAR}</b>
-      <button className="btn ghost sm icon" data-act="setYear" data-v={YEAR + 1} aria-label={`Go to ${YEAR + 1}`} data-tip={String(YEAR + 1)} onClick={() => setYear(YEAR + 1)}><Icon name="right" /></button>
+      <button className="btn ghost sm icon" data-act="setYear" data-v={year - 1} aria-label={`Go to ${year - 1}`} data-tip={String(year - 1)} onClick={() => onChange(year - 1)}><Icon name="left" /></button>
+      <b className="num">{year}</b>
+      <button className="btn ghost sm icon" data-act="setYear" data-v={year + 1} aria-label={`Go to ${year + 1}`} data-tip={String(year + 1)} onClick={() => onChange(year + 1)}><Icon name="right" /></button>
     </span>
   );
 }

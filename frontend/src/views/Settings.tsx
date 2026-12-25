@@ -1,14 +1,12 @@
 import { useRef } from 'react';
-import { LOCAL, MOD } from '../lib/format';
+import type { ReactNode } from 'react';
+import { LOCAL } from '../lib/format';
 import { DENSITIES, LAYOUTS, STYLES } from '../lib/looks';
 import type { StyleChoice } from '../lib/looks';
-import { S, UI, YEAR, alwaysDark, deleteAccount, kid, logout, look, restoreBackup, revenueTarget, setLook, setSetting, setTheme, speedCheck, yk } from '../lib/store';
+import { S, UI, alwaysDark, deleteAccount, logout, look, restoreBackup, setLook, setSetting, setTheme, speedCheck } from '../lib/store';
 import { toast } from '../lib/toast';
 import { shortcutsModal } from '../dialogs';
-import { habitForm } from '../forms';
-import { AreaChip, YearStepper } from '../ui/bits';
 import { Synced } from '../ui/fields';
-import { Icon } from '../ui/icons';
 
 // Where the app and its database run, for the speed check.
 const VERCEL_REGIONS: Record<string, string> = { iad1: 'Washington, D.C.', cle1: 'Cleveland', pdx1: 'Portland', sfo1: 'San Francisco', gru1: 'São Paulo', fra1: 'Frankfurt', lhr1: 'London', cdg1: 'Paris', dub1: 'Dublin', arn1: 'Stockholm', bom1: 'Mumbai', sin1: 'Singapore', hnd1: 'Tokyo', kix1: 'Osaka', icn1: 'Seoul', hkg1: 'Hong Kong', syd1: 'Sydney', cpt1: 'Cape Town', dxb1: 'Dubai' };
@@ -16,7 +14,7 @@ const DB_REGIONS: Record<string, [string, string]> = { 'us-east-1': ['N. Virgini
 
 function SpeedCard() {
   const r = UI.speed;
-  let body = <p className="muted">Changes show on screen at once and save in the background. This checks how long a save takes from this device, and whether the app and its database are close together.</p>;
+  let body: ReactNode = null;
   if (r === 'checking') body = <p className="muted">Checking…</p>;
   else if (r && 'error' in r) body = <p style={{ color: 'var(--bad)' }}>{r.error}</p>;
   else if (r) {
@@ -40,7 +38,7 @@ function SpeedCard() {
   }
   return <div className="card stack" style={{ gap: 14 }}>
     <div className="row between"><h2>Speed</h2><button className="btn sm" data-act="speedCheck" disabled={r === 'checking'} onClick={() => void speedCheck()}>{r && r !== 'checking' ? 'Check again' : 'Check speed'}</button></div>
-    {body}</div>;
+    {body ?? <p className="small muted">How long a save takes from this device.</p>}</div>;
 }
 
 /** A tiny picture of a style: a menu strip and two cards in that style's colours. */
@@ -61,7 +59,7 @@ function Appearance() {
   const l = look(), fixedDark = alwaysDark();
   return (
     <div className="card stack span2" style={{ gap: 18 }}>
-      <div><h2>Appearance</h2><p className="small muted" style={{ marginTop: 2 }}>Pick a style and where the menu sits. Changes apply straight away and follow you to your other devices.</p></div>
+      <h2>Appearance</h2>
       <div className="field"><span className="flabel">Style</span>
         <div className="looks">{STYLES.map(x =>
           <button key={x.id} className={`look ${l.style === x.id ? 'on' : ''}`} data-act="style" data-v={x.id} aria-pressed={l.style === x.id} onClick={() => setLook('style', x.id)}>
@@ -79,16 +77,15 @@ function Appearance() {
             {fixedDark ? <span className="small faint">This style only comes in dark.</span> : null}</div>
           <div className="field"><span className="flabel">Spacing</span>
             <div><div className="seg">{DENSITIES.map(([k, t]) =>
-              <button key={k} className={l.density === k ? 'on' : ''} data-act="density" data-v={k} onClick={() => setLook('density', k)}>{t}</button>)}</div></div>
-            <span className="small faint">Compact fits more on screen when you use a mouse or trackpad.</span></div>
+              <button key={k} className={l.density === k ? 'on' : ''} data-act="density" data-v={k} onClick={() => setLook('density', k)}>{t}</button>)}</div></div></div>
         </div>
       </div>
     </div>
   );
 }
 
-/** Who is signed in, with log out and (for Google accounts) deleting the account. */
-function Account() {
+/** Your name, who is signed in, log out and (for Google accounts) deleting the account. */
+function You() {
   const email = S.me?.email;
   const remove = async () => {
     const typed = prompt('This permanently deletes your account and everything in your planner: goals, to-dos, journal, finances, clients. It cannot be undone.\n\nDownload a backup first if you might want any of it.\n\nType DELETE to confirm.');
@@ -99,14 +96,16 @@ function Account() {
   };
   return (
     <div className="card stack" style={{ gap: 14 }}>
-      <h2>Account</h2>
-      {email
-        ? <p className="muted">Signed in with Google as <b className="account-email">{email}</b>. Only this account can open this planner.</p>
-        : <p className="muted">Signed in with the planner password.</p>}
-      <div className="row wrap">
-        <button className="btn" data-act="logout" onClick={() => void logout()}>Log out</button>
-        {email ? <button className="btn danger" data-act="deleteAccount" onClick={() => void remove()}>Delete account…</button> : null}
-      </div>
+      <h2>You</h2>
+      <label className="field"><span className="flabel">Name</span>
+        <Synced type="text" auto value={S.settings.name} onSave={v => setSetting('name', v)} data-change="setting" data-k="name" /></label>
+      {S.auth ? <>
+        <p className="muted">{email ? <>Signed in with Google as <b className="account-email">{email}</b>.</> : 'Signed in with the planner password.'}</p>
+        <div className="row wrap">
+          <button className="btn" data-act="logout" onClick={() => void logout()}>Log out</button>
+          {email ? <button className="btn danger" data-act="deleteAccount" onClick={() => void remove()}>Delete account…</button> : null}
+        </div>
+      </> : null}
     </div>
   );
 }
@@ -122,37 +121,19 @@ export function Settings() {
     if (file.current) file.current.value = '';
   };
   return <>
-    <div className="page-head"><div><h1>Settings</h1><p>{!S.auth && LOCAL ? 'Your planner data is stored in a SQLite database on this computer.' : S.me?.email ? 'Your planner is private to your Google account.' : 'Your planner data is stored in your own private database and protected by your password.'}</p></div></div>
+    <div className="page-head"><h1>Settings</h1>
+      <button className="btn hover-only" data-act="shortcuts" onClick={shortcutsModal}>Keyboard shortcuts</button></div>
     <div className="grid g2">
-      <Appearance />
-      <div className="card stack" style={{ gap: 14 }}>
-        <h2>Profile</h2>
-        <label className="field"><span className="flabel">Your name, used in the greeting</span>
-          <Synced type="text" auto value={S.settings.name} onSave={v => setSetting('name', v)} data-change="setting" data-k="name" /></label>
-        <div className="field"><span className="flabel">Year you are planning</span><div><YearStepper /></div>
-          <span className="small faint">Goals, vision and revenue target are kept separately for each year. It moves to the new year by itself each January.</span></div>
-        <label className="field"><span className="flabel">Revenue target for {YEAR} (₹)</span>
-          <Synced key={yk('revenue_target')} type="number" value={revenueTarget() || ''} onSave={v => setSetting(yk('revenue_target'), v)} data-change="setting" data-k={yk('revenue_target')} /></label>
-      </div>
+      <You />
       <div className="card stack" style={{ gap: 14 }}>
         <h2>Backup & restore</h2>
-        <p className="muted">Download everything as one file, or restore from a backup. Restoring replaces all current data.</p>
+        <p className="muted">Restoring replaces everything in this planner with what is in the file.</p>
         <div className="row wrap"><a className="btn" href="/api/export" download>Download backup</a>
           <label className="btn">Restore from file<input ref={file} type="file" accept="application/json,.json" data-change="import" hidden onChange={() => void restore()} /></label></div>
-        {LOCAL ? <p className="small faint">The database file itself is <code>planner/data/planner.db</code></p> : <p className="small faint">Moving from the version on your computer? Download a backup there, then restore it here.</p>}
+        {LOCAL && !S.auth ? <p className="small faint">The database file is <code>planner/data/planner.db</code></p> : null}
       </div>
-      {S.auth ? <Account /> : null}
+      <Appearance />
       <SpeedCard />
-      <div className="card stack">
-        <div className="row between"><h2>Habits</h2><button className="btn ghost sm" data-act="newHabit" onClick={() => habitForm()}><Icon name="plus" /> Add</button></div>
-        <div className="list">{S.data.habits.length ? S.data.habits.map(h =>
-          <div key={kid(h)} className="item clickable" data-act="editHabit" data-id={h.id} onClick={() => habitForm(h)}><span className="title">{h.name}</span>{h.archived ? <span className="chip">Archived</span> : null}<AreaChip area={h.area} /></div>)
-          : <div className="empty">No habits.</div>}</div>
-      </div>
-      <div className="card stack">
-        <div className="row between"><h2>Keyboard shortcuts</h2><button className="btn ghost sm" data-act="shortcuts" onClick={shortcutsModal}>See all</button></div>
-        <div className="shortcuts"><span>Search or jump anywhere</span><kbd>{MOD}K</kbd><span>Add to-dos quickly</span><kbd>N</kbd><span>New event</span><kbd>E</kbd><span>Go to a page</span><kbd>1 – 9</kbd><span>Undo</span><kbd>{MOD}Z</kbd></div>
-      </div>
     </div>
   </>;
 }

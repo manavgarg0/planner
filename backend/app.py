@@ -117,6 +117,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   area TEXT DEFAULT 'Personal',
   goal_id {ref} REFERENCES goals(id) ON DELETE SET NULL,
   done_at TEXT,
+  due_time TEXT,
+  repeat TEXT,
+  sort {real},
   created_at TEXT DEFAULT {now}
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -128,6 +131,8 @@ CREATE TABLE IF NOT EXISTS events (
   end_time TEXT,
   area TEXT DEFAULT 'Personal',
   notes TEXT,
+  repeat TEXT,
+  repeat_until TEXT,
   created_at TEXT DEFAULT {now}
 );
 CREATE TABLE IF NOT EXISTS habits (
@@ -254,8 +259,8 @@ TABLES = {
     "settings": {"cols": ["key", "value"], "unique": ["user_id", "key"]},
     "goals": {"cols": ["title", "area", "description", "why", "status", "sort", "year"]},
     "key_results": {"cols": ["goal_id", "quarter", "title", "target", "current", "unit"]},
-    "tasks": {"cols": ["title", "notes", "due_date", "priority", "status", "area", "goal_id", "done_at"]},
-    "events": {"cols": ["title", "date", "start_time", "end_time", "area", "notes"]},
+    "tasks": {"cols": ["title", "notes", "due_date", "priority", "status", "area", "goal_id", "done_at", "due_time", "repeat", "sort"]},
+    "events": {"cols": ["title", "date", "start_time", "end_time", "area", "notes", "repeat", "repeat_until"]},
     "habits": {"cols": ["name", "area", "target_per_week", "archived", "sort"]},
     "habit_logs": {"cols": ["habit_id", "date"], "unique": ["habit_id", "date"]},
     "health_logs": {
@@ -397,7 +402,11 @@ def open_db():
             db.conn.close()
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+# v4: to-dos can have a time, repeat, and be put in an order by hand; events can repeat.
+# {real} is filled in per database, as in SCHEMA.
+V4_COLUMNS = [("tasks", "due_time", "TEXT"), ("tasks", "repeat", "TEXT"), ("tasks", "sort", "{real}"),
+              ("events", "repeat", "TEXT"), ("events", "repeat_until", "TEXT")]
 YEARLY_SETTINGS = ("vision", "word", "revenue_target")   # stored per year as "vision:2027" etc.
 UPGRADE_LOCK = 72702027   # any fixed number: two servers starting at once take turns upgrading
 
@@ -432,6 +441,13 @@ def _prepare(db):
             return
     if version is not None and version > SCHEMA_VERSION:
         raise RuntimeError("this database was made by a newer version of the planner")
+    if version == 3:
+        # v4 only adds columns, so the rows stay where they are.
+        real = "DOUBLE PRECISION" if db.pg else "REAL"
+        for table, column, kind in V4_COLUMNS:
+            db.q("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, kind.format(real=real)))
+        db.q("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
+        return
     old = None
     if version is not None:
         # v3: accounts. Tables from before had no owner, and "one row per day" rules that would
@@ -573,12 +589,12 @@ def seed(db, uid, name=""):
             mine([("Emergency fund", 500000, 0, "%d-12-31" % year), ("Travel fund", 150000, 0, "%d-10-01" % year)]))
     db.q("INSERT INTO clients(user_id, name, company, stage, value, next_step, next_date) VALUES (?,?,?,?,?,?,?)",
          (uid, "Example client (edit me)", "Example Co.", "lead", 150000, "Intro call", day(14)))
-    db.many("INSERT INTO tasks(user_id, title, due_date, priority, area) VALUES (?,?,?,?,?)", mine([
-        ("Write down %d goals and key results" % year, day(7), 1, "Personal"),
-        ("Set up this month's budget", day(8), 2, "Finance"),
-        ("Plan client outreach list", day(11), 1, "Business"),
-        ("Weekly review", day(10), 2, "Personal"),
-        ("Book annual health check-up", None, 3, "Health")]))
+    db.many("INSERT INTO tasks(user_id, title, due_date, priority, area, repeat) VALUES (?,?,?,?,?,?)", mine([
+        ("Write down %d goals and key results" % year, day(7), 1, "Personal", None),
+        ("Set up this month's budget", day(8), 2, "Finance", "monthly"),
+        ("Plan client outreach list", day(11), 1, "Business", None),
+        ("Weekly review", day(10), 2, "Personal", "weekly"),
+        ("Book annual health check-up", None, 3, "Health", None)]))
     db.many("INSERT INTO events(user_id, title, date, start_time, area) VALUES (?,?,?,?,?)", mine([
         ("New Year's Day", "%d-01-01" % year, None, "Personal"), ("Republic Day", "%d-01-26" % year, None, "Personal"),
         ("Independence Day", "%d-08-15" % year, None, "Personal"), ("Gandhi Jayanti", "%d-10-02" % year, None, "Personal"),

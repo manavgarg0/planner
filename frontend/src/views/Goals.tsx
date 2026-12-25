@@ -14,7 +14,7 @@ export function Goals() {
   const avg = live.length ? sum(live, g => goalPct(g, q)) / live.length : 0;
   const canCopy = S.data.goals.some(g => g.year === YEAR - 1 && g.status !== 'dropped');
   return <>
-    <div className="page-head"><div><h1>Goals & key results</h1><p>Set goals for {YEAR}, then break each one into quarterly key results you can measure.</p></div>
+    <div className="page-head"><h1>Goals & key results</h1>
       <div className="row"><YearStepper /><button className="btn primary" data-act="newGoal" onClick={() => goalForm()}><Icon name="plus" /> Goal</button></div></div>
     <div className="grid g3 mb">
       <div className="card span2 vision">

@@ -1,17 +1,17 @@
 import { Component, Fragment, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { daysBetween, today } from './lib/dates';
-import { LOCAL, MOD, clamp, plural } from './lib/format';
-import { S, UI, YEAR, alwaysDark, applyTheme, flushDeletes, getVersion, go, hasUnsaved, isDark, isOverdue, readHash, refresh, reloadIfBroken, setTheme, subscribe } from './lib/store';
+import { today } from './lib/dates';
+import { LOCAL, MOD, clamp } from './lib/format';
+import { S, UI, alwaysDark, applyTheme, flushDeletes, getVersion, go, hasUnsaved, isDark, isOverdue, readHash, refresh, reloadIfBroken, setTheme, subscribe } from './lib/store';
 import { undoLast } from './lib/toast';
 import type { ViewName } from './lib/types';
 import { shortcutsModal } from './dialogs';
 import { eventForm } from './forms';
-import { Toasts, YearStepper } from './ui/bits';
+import { Toasts } from './ui/bits';
 import { Icon } from './ui/icons';
 import { Login } from './ui/login';
 import { ModalHost, closeModal, modalCount, trapTab } from './ui/modal';
-import { NAV, PaletteHost, closePalette, openPalette, paletteOpen } from './ui/palette';
+import { MOBILE_TABS, NAV, PaletteHost, closePalette, openPalette, paletteOpen } from './ui/palette';
 import { Business } from './views/Business';
 import { Calendar, calNav, calToday } from './views/Calendar';
 import { Finance, finNav } from './views/Finance';
@@ -23,7 +23,6 @@ import { Tasks } from './views/Tasks';
 import { Today } from './views/Today';
 
 const VIEWS: Record<ViewName, () => ReactNode> = { today: Today, calendar: Calendar, tasks: Tasks, goals: Goals, habits: Habits, journal: Journal, finance: Finance, business: Business, settings: Settings };
-const MOBILE_TABS: ViewName[] = ['today', 'calendar', 'tasks', 'habits'];   // the rest are behind "More" on a phone
 
 /** If one page fails to draw, say so there and keep the rest of the planner usable. */
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -36,12 +35,11 @@ class Boundary extends Component<{ children: ReactNode }, { error: Error | null 
 }
 
 function Sidebar() {
-  const t = today(), start = `${YEAR}-01-01`, n = daysBetween(start, `${YEAR + 1}-01-01`), day = daysBetween(start, t) + 1;
-  const status = day < 1 ? `${YEAR} starts in ${1 - day} ${plural(1 - day, 'day')}` : day > n ? `${YEAR} complete` : `Day ${day} of ${n} · ${Math.round(day / n * 100)}%`;
+  const t = today();
   const overdue = S.data.tasks.filter(isOverdue).length, dueToday = S.data.tasks.filter(x => x.status !== 'done' && x.due_date === t).length;
   const dark = isDark();
   return <>
-    <div className="brand"><b>Planner</b><YearStepper /></div>
+    <div className="brand"><b>Planner</b></div>
     <button className="search-btn" data-act="palette" aria-label="Search" onClick={() => openPalette()}><Icon name="search" /><span>Search or jump to…</span><kbd>{MOD}K</kbd></button>
     <nav className="nav" aria-label="Main">
       {NAV.map(([k, l, ic]) => <Fragment key={k}>
@@ -53,8 +51,6 @@ function Sidebar() {
       <button className="more" data-act="more" onClick={() => openPalette('search', { quiet: true })}><Icon name="more" /><span>More</span></button>
     </nav>
     <div className="foot">
-      <div className="small muted">{status}</div>
-      <div className="yearbar"><i style={{ width: `${clamp(day / n, 0, 1) * 100}%` }} /></div>
       <div className="row between">
         <span id="sync" className={`sync ${S.sync}`}>{S.sync === 'saving' ? 'Saving…' : S.sync === 'error' ? 'Not saved' : 'All changes saved'}</span>
         {alwaysDark() ? null : <button className="btn ghost sm icon" data-act="toggleTheme" aria-label="Switch theme" data-tip={dark ? 'Light theme' : 'Dark theme'} onClick={() => setTheme(dark ? 'light' : 'dark')}><Icon name={dark ? 'today' : 'moon'} /></button>}
@@ -170,7 +166,10 @@ export function App() {
       : S.phase === 'login' ? null
         : <div className="app"><aside className="sidebar" id="sidebar" />
           <main id="main">{S.phase === 'error' ? <BootProblem /> : <div className="skeleton"><div /><div /><div /></div>}</main></div>}
-    {loaded ? <><ModalHost /><PaletteHost /></> : null}
+    {loaded ? <>
+      <button className="fab" data-act="fab" aria-label="Add" onClick={() => openPalette('add')}><Icon name="plus" /></button>
+      <ModalHost /><PaletteHost />
+    </> : null}
     <Toasts />
     <div id="tip" role="tooltip" ref={tip} />
     {S.phase === 'login' ? <Login /> : null}

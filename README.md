@@ -47,7 +47,7 @@ Commands to run inside `frontend/`:
 | `npm run dev` | Development server with live reload |
 | `npm run build` | Type-check, then build the app into `frontend/dist/` |
 | `npm run typecheck` | Type-check only |
-| `npm test` | Unit tests (dates, money formatting, the plain-words to-do parser) |
+| `npm test` | Unit tests (dates, repeats, money formatting, the plain-words to-do parser) |
 
 ## Put it online with Vercel
 
@@ -56,7 +56,7 @@ Commands to run inside `frontend/`:
 3. **Add a database.** In the project's Storage tab, create a Neon Postgres database and connect it to the project. This adds the `DATABASE_URL` setting for you. Pick a region close to you.
 4. **Choose how people sign in** (next section) and add those settings under Settings → Environment Variables.
 5. **Deploy**, or Redeploy if the first deploy ran before steps 3 and 4. Environment variables only take effect on a new deployment.
-6. **Open the site and sign in.** The tables are created on first use.
+6. **Open the site and sign in.** The tables are created on first use, and a later version upgrades them by itself the first time it runs.
 
 Until a sign-in method and the database are both set, the hosted site refuses every request and tells you which step is missing.
 
@@ -108,7 +108,7 @@ A backup holds one account's data, and restoring replaces everything in the acco
 |---|---|
 | Search everything, jump to a page, run any action | `⌘K` or `/` |
 | Add to-dos one after another | `N`, type, Enter |
-| Quick add understands plain words | `Call Priya tomorrow ! #business`, `Pay rent 5 jan`, `Book flights next week` |
+| Quick add understands plain words | `Call Priya tomorrow 5pm ! #business`, `Pay rent 5 jan every month`, `Book flights next week` |
 | New event | `E` |
 | Go to a page | `1` to `9` |
 | Previous / next (calendar, journal, months) | `←` `→` |
@@ -116,22 +116,23 @@ A backup holds one account's data, and restoring replaces everything in the acco
 | Undo a delete or a move | `⌘Z`, or the Undo button in the message that appears |
 | All shortcuts | `?` |
 
-Drag to-dos and events to another day in the calendar, and drag clients between pipeline stages.
+Drag a to-do up or down to put a list in your own order. Drag to-dos and events to another day in the calendar, and clients between pipeline stages.
+On a phone there is no dragging: the **+** button adds from any page, and the **⋯** on a to-do moves it to another day, up or down its list, or deletes it.
 Changes show on screen at once and save in the background; the sidebar says when everything is saved.
 
 ## What's inside
 
 | Section | What it does |
 |---|---|
-| **Today** | Progress rings, today's and overdue to-dos, schedule, habit check-ins, health log, top 3 priorities, journal, money and client follow-ups |
-| **Calendar** | Year, month and week views, weeks starting Monday. Open a day for its events, to-dos, habits and journal |
-| **To-dos** | Quick add, due dates, priority, life areas, links to goals |
+| **Today** | Overdue and today's to-dos first, then habit check-ins and the schedule. Journal and health log sit in a check-in card that stays folded until you open it. A "Needs attention" card appears only when an invoice is late, a client follow-up is due, or a budget is overspent |
+| **Calendar** | Year, month and week views, weeks starting Monday. Events can repeat. Open a day for its events, to-dos, habits and journal |
+| **To-dos** | Quick add, due dates and times, repeats (daily, weekdays, weekly, monthly, yearly), priority, life areas, links to goals, your own order |
 | **Goals** | A vision and word for each year, goals by life area, quarterly key results with progress |
-| **Habits & Health** | Monthly habit grid with streaks; sleep, water, workouts, steps, weight, mood and energy with charts |
+| **Habits & Health** | Two tabs. Habits: a monthly grid with streaks. Health: sleep, water, workouts, steps, weight, mood and energy, with charts and the days you logged |
 | **Journal** | Daily highlight, gratitude and notes |
-| **Finance (₹)** | Transactions, monthly budgets against actual spending, income against expenses, savings goals |
-| **Business** | Revenue against a yearly target, client pipeline, invoices. Marking an invoice paid records it as income |
-| **Settings** | Appearance (style, menu position, light or dark, spacing), name, planning year, revenue target, account, speed check, backup and restore |
+| **Finance (₹)** | Transactions first, then monthly budgets against actual spending, savings goals, and income against expenses by month |
+| **Business** | Revenue for the calendar year against a target you set there, client pipeline (finished and lost clients folded away), invoices. Marking an invoice paid records it as income |
+| **Settings** | Name and account, backup and restore, appearance (style, menu position, light or dark, spacing), speed check |
 
 ### Looks
 
@@ -148,7 +149,13 @@ To try a look without saving it, add it to the address: `?style=glass&layout=doc
 
 ### Years
 
-The arrows beside the year (in the sidebar and on the Goals page) switch the year you are planning. Goals, vision, word of the year and revenue target are kept separately for each year; everything else follows the calendar. When a new year starts the planner moves to it by itself, and in December it offers to start planning the next one. You can copy last year's goals forward in one click.
+The arrows beside the year on the Goals page switch the year you are planning. Goals, vision and word of the year are kept separately for each year. When a new year starts the planner moves to it by itself, and in December it offers to start planning the next one. You can copy last year's goals forward in one click.
+
+Business has its own year arrows and opens on the current calendar year, so in December you still see this year's revenue while Goals is already on next year. Everything else follows the calendar.
+
+### Repeats
+
+A to-do that repeats stays one to-do: tick it off and the next one is added for its next date (a late one skips ahead to the next date still to come); un-tick it and that next one is taken away again. An event that repeats shows on every day it falls on, optionally until an end date, and is changed or deleted as a whole.
 
 ## How it's built
 

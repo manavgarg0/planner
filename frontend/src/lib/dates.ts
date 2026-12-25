@@ -33,3 +33,36 @@ export function relDate(s: string) {
   if (n === -1) return 'Yesterday';
   return fmtDay(s);
 }
+
+// ---- repeating to-dos and events
+export const REPEATS: [string, string][] = [['', 'Does not repeat'], ['daily', 'Every day'], ['weekdays', 'Every weekday'], ['weekly', 'Every week'], ['monthly', 'Every month'], ['yearly', 'Every year']];
+export const repeatLabel = (r?: string | null) => REPEATS.find(x => x[0] === r)?.[1] || '';
+/** The same day in a later month, or that month's last day when it is shorter (31 Jan -> 28 Feb). */
+const inMonth = (y: number, m: number, day: number) => iso(new Date(y, m, Math.min(day, daysInMonth(y + Math.floor(m / 12), ((m % 12) + 12) % 12))));
+/** The next date after `from` in a repeating pattern. */
+export function stepRepeat(from: string, repeat: string) {
+  const d = fromIso(from);
+  if (repeat === 'weekly') return addDays(from, 7);
+  if (repeat === 'monthly') return inMonth(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  if (repeat === 'yearly') return inMonth(d.getFullYear() + 1, d.getMonth(), d.getDate());
+  let next = addDays(from, 1);
+  if (repeat === 'weekdays') while (weekday(next) > 4) next = addDays(next, 1);
+  return next;
+}
+/** When a repeating to-do is due next: the first date in its pattern that is still ahead. */
+export function nextDue(due: string | null | undefined, repeat: string) {
+  let next = stepRepeat(due || today(), repeat);
+  while (next <= today()) next = stepRepeat(next, repeat);
+  return next;
+}
+/** Does something that starts on `start` and repeats fall on `day`? */
+export function occursOn(start: string, repeat: string | null | undefined, until: string | null | undefined, day: string) {
+  if (day === start) return true;
+  if (!repeat || day < start || (until && day > until)) return false;
+  if (repeat === 'daily') return true;
+  if (repeat === 'weekdays') return weekday(day) < 5;
+  if (repeat === 'weekly') return daysBetween(start, day) % 7 === 0;
+  const a = fromIso(start), b = fromIso(day), last = daysInMonth(b.getFullYear(), b.getMonth());
+  if (b.getDate() !== Math.min(a.getDate(), last)) return false;
+  return repeat === 'monthly' || (repeat === 'yearly' && a.getMonth() === b.getMonth());
+}

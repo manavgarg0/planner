@@ -8,8 +8,8 @@ export interface Row {
 export interface Setting extends Row { key: string; value: string | null }
 export interface Goal extends Row { title: string; area?: string | null; description?: string | null; why?: string | null; status?: string; sort?: number; year?: number | null }
 export interface KeyResult extends Row { goal_id: number; quarter: number; title: string; target: number; current: number; unit?: string | null }
-export interface Task extends Row { title: string; notes?: string | null; due_date?: string | null; priority?: number; status?: string; area?: string | null; goal_id?: number | null; done_at?: string | null }
-export interface PlanEvent extends Row { title: string; date: string; start_time?: string | null; end_time?: string | null; area?: string | null; notes?: string | null }
+export interface Task extends Row { title: string; notes?: string | null; due_date?: string | null; priority?: number; status?: string; area?: string | null; goal_id?: number | null; done_at?: string | null; due_time?: string | null; repeat?: string | null; sort?: number | null }
+export interface PlanEvent extends Row { title: string; date: string; start_time?: string | null; end_time?: string | null; area?: string | null; notes?: string | null; repeat?: string | null; repeat_until?: string | null }
 export interface Habit extends Row { name: string; area?: string | null; target_per_week?: number; archived?: number; sort?: number }
 export interface HabitLog extends Row { habit_id: number; date: string }
 export interface HealthLog extends Row { date: string; sleep_hours?: number | null; water?: number | null; workout_min?: number | null; steps?: number | null; weight?: number | null; mood?: number | null; energy?: number | null; notes?: string | null }

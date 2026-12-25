@@ -1,7 +1,7 @@
 // The "new / edit" pop-up for each kind of thing in the planner.
-import { addDays, today } from './lib/dates';
+import { REPEATS, addDays, today } from './lib/dates';
 import { STAGES } from './lib/format';
-import { S, UI, YEAR, budgetType, create, patch, patchUndo, recordInvoicePaid, softDelete } from './lib/store';
+import { S, UI, YEAR, budgetType, create, patch, patchUndo, recordInvoicePaid, revenueTarget, setSetting, softDelete } from './lib/store';
 import { money } from './lib/format';
 import type { Client, Goal, Habit, Invoice, KeyResult, PlanEvent, Savings, Task, Tx } from './lib/types';
 import { openForm } from './ui/form';
@@ -17,12 +17,18 @@ export function taskForm(t: Partial<Task> = {}) {
     fields: [
       { k: 'title', label: 'To-do', required: true, full: true, big: true, ph: 'What needs doing?' },
       { k: 'due_date', label: 'Due date', type: 'date', quick: true, full: true },
+      { k: 'due_time', label: 'Time', type: 'time' },
+      { k: 'repeat', label: 'Repeats', type: 'select', options: REPEATS },
       { k: 'priority', label: 'Priority', type: 'seg', options: prioOpts, default: 2 },
       { k: 'goal_id', label: 'Linked goal', type: 'select', options: goals },
       { k: 'area', label: 'Area', type: 'area', default: UI.taskArea || 'Personal', full: true },
       { k: 'notes', label: 'Notes', type: 'textarea', full: true },
     ],
-    onSave: v => { v.priority = +v.priority || 2; v.goal_id = v.goal_id ? +v.goal_id : null; if (t.id) patch('tasks', t.id, v); else create('tasks', v); },
+    onSave: v => {
+      v.priority = +v.priority || 2; v.goal_id = v.goal_id ? +v.goal_id : null;
+      if (v.repeat && !v.due_date) v.due_date = today();   // something that repeats needs a day to start from
+      if (t.id) patch('tasks', t.id, v); else create('tasks', v);
+    },
     onDelete: t.id && (() => softDelete('tasks', t.id!, 'To-do')),
   });
 }
@@ -34,10 +40,12 @@ export function eventForm(e: Partial<PlanEvent> = {}) {
       { k: 'date', label: 'Date', type: 'date', required: true, default: e.date || today(), full: true },
       { k: 'start_time', label: 'Starts', type: 'time' },
       { k: 'end_time', label: 'Ends', type: 'time' },
+      { k: 'repeat', label: 'Repeats', type: 'select', options: REPEATS },
+      { k: 'repeat_until', label: 'Until', type: 'date', hint: 'optional' },
       { k: 'area', label: 'Area', type: 'area', default: 'Personal', full: true },
       { k: 'notes', label: 'Notes', type: 'textarea', full: true },
     ],
-    onSave: v => { if (e.id) patch('events', e.id, v); else create('events', v); },
+    onSave: v => { if (!v.repeat) v.repeat_until = null; if (e.id) patch('events', e.id, v); else create('events', v); },
     onDelete: e.id && (() => softDelete('events', e.id!, 'Event')),
   });
 }
@@ -159,5 +167,13 @@ export function invoiceForm(i: Partial<Invoice> = {}) {
       if (row && v.status === 'paid' && !wasPaid) recordInvoicePaid(row);
     },
     onDelete: i.id && (() => softDelete('invoices', i.id!, 'Invoice')),
+  });
+}
+/** The revenue target for one year, changed from the Business page. */
+export function targetForm(year: number) {
+  openForm({
+    title: `Revenue target for ${year}`, values: { target: revenueTarget(year) || '' },
+    fields: [{ k: 'target', label: 'Target (₹)', type: 'number', big: true, full: true, ph: '0' }],
+    onSave: v => setSetting(`revenue_target:${year}`, v.target ?? 0),
   });
 }

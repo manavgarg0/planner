@@ -21,9 +21,13 @@ const P: Record<string, ReactNode> = {
   moon: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
   more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
   check: <path d="M20 6L9 17l-5-5" />,
+  repeat: <><path d="M17 2l4 4-4 4" /><path d="M3 11V9a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v2a4 4 0 0 1-4 4H3" /></>,
+  up: <path d="M18 15l-6-6-6 6" />,
+  down: <path d="M6 9l6 6 6-6" />,
+  edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></>,
   keyboard: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" /></>,
 };
-export type IconName = 'today' | 'calendar' | 'tasks' | 'goals' | 'habits' | 'journal' | 'finance' | 'business' | 'settings' | 'plus' | 'minus' | 'x' | 'left' | 'right' | 'search' | 'trash' | 'later' | 'moon' | 'more' | 'check' | 'keyboard';
+export type IconName = 'today' | 'calendar' | 'tasks' | 'goals' | 'habits' | 'journal' | 'finance' | 'business' | 'settings' | 'plus' | 'minus' | 'x' | 'left' | 'right' | 'search' | 'trash' | 'later' | 'moon' | 'more' | 'check' | 'keyboard' | 'repeat' | 'up' | 'down' | 'edit';
 
 export function Icon({ name }: { name: IconName }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{P[name]}</svg>;

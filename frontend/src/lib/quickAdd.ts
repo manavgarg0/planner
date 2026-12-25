@@ -1,4 +1,4 @@
-// Turns "Call Priya tomorrow ! #business" into a to-do with a date, priority and area.
+// Turns "Call Priya tomorrow 5pm ! #business" into a to-do with a date, time, priority and area.
 import { AREAS } from './format';
 import { MONTHS, addDays, fromIso, iso, mondayOf, today } from './dates';
 
@@ -39,7 +39,24 @@ export function parseDateWords(words: string[]): string | null | undefined {
   return undefined;
 }
 
-export interface Quick { title: string; due_date: string | null | undefined; priority: number; area: string | null }
+/** "5pm", "5:30pm" or "17:30" as "17:00" / "17:30"; undefined when the word is not a time. */
+export function parseTimeWord(w: string): string | undefined {
+  let m = /^(\d{1,2})(?::(\d{2}))?(am|pm)$/.exec(w);
+  if (m) {
+    const h = +m[1], min = +(m[2] || 0);
+    if (h < 1 || h > 12 || min > 59) return undefined;
+    return `${String((h % 12) + (m[3] === 'pm' ? 12 : 0)).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  }
+  m = /^(\d{1,2}):(\d{2})$/.exec(w);
+  if (m && +m[1] < 24 && +m[2] < 60) return `${m[1].padStart(2, '0')}:${m[2]}`;
+  return undefined;
+}
+const REPEAT_WORDS: Record<string, string> = {
+  daily: 'daily', weekly: 'weekly', monthly: 'monthly', yearly: 'yearly',
+  'every day': 'daily', 'every weekday': 'weekdays', 'every week': 'weekly', 'every month': 'monthly', 'every year': 'yearly',
+};
+
+export interface Quick { title: string; due_date: string | null | undefined; priority: number; area: string | null; due_time?: string; repeat?: string }
 
 export function parseQuick(text: string): Quick {
   const out: Quick = { title: '', due_date: undefined, priority: 2, area: null };
@@ -51,15 +68,28 @@ export function parseQuick(text: string): Quick {
     return true;
   });
   const low = () => words.map(w => w.toLowerCase().replace(/[,.]$/, ''));
-  let found = false;
-  for (const n of [3, 2, 1]) {                       // date words at the end: "… next monday", "… 12 jan"
-    if (words.length <= n) continue;
-    const d = parseDateWords(low().slice(-n)); if (d === undefined) continue;
-    words = words.slice(0, -n);
-    if (words.length > 1 && ['on', 'by', 'due', 'for'].includes(words[words.length - 1].toLowerCase())) words.pop();
-    out.due_date = d; found = true; break;
+  const dropJoiner = (list: string[]) => { if (words.length > 1 && list.includes(words[words.length - 1].toLowerCase())) words.pop(); };
+  // The end of the line may carry a date, a time and a repeat, in any order: "… tomorrow 5pm", "… 1 jan every month".
+  let dated = false;
+  for (let again = true; again;) {
+    again = false;
+    for (const n of [2, 1]) {
+      if (out.repeat || words.length <= n) continue;
+      const r = REPEAT_WORDS[low().slice(-n).join(' ')]; if (!r) continue;
+      words = words.slice(0, -n); out.repeat = r; again = true; break;
+    }
+    if (!out.due_time && words.length > 1) {
+      const t = parseTimeWord(low()[words.length - 1]);
+      if (t) { words.pop(); dropJoiner(['at', 'by']); out.due_time = t; again = true; }
+    }
+    if (!dated) for (const n of [3, 2, 1]) {
+      if (words.length <= n) continue;
+      const d = parseDateWords(low().slice(-n)); if (d === undefined) continue;
+      words = words.slice(0, -n); dropJoiner(['on', 'by', 'due', 'for']);
+      out.due_date = d; dated = true; again = true; break;
+    }
   }
-  if (!found) for (const n of [3, 2, 1]) {           // or at the start: "tomorrow call …"
+  if (!dated) for (const n of [3, 2, 1]) {           // or the date first: "tomorrow call …"
     if (words.length <= n) continue;
     const d = parseDateWords(low().slice(0, n)); if (d === undefined) continue;
     words = words.slice(n); out.due_date = d; break;

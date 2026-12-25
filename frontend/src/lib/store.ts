@@ -4,12 +4,12 @@
 // data in memory and drawn at once (refresh), then sent to the server in the background, one
 // request at a time and in the order the changes were made. If a save fails, the planner says so
 // and reloads what the server actually has.
-import { addDays, monthRange, quarterOf, today } from './dates';
+import { addDays, fmtDay, monthRange, nextDue, occursOn, quarterOf, relDate, today } from './dates';
 import { LOCAL, REVENUE_CATEGORY, clamp, money, pct, plural, sum } from './format';
 import { STYLES } from './looks';
 import { parseQuick } from './quickAdd';
 import { toast } from './toast';
-import type { Data, Goal, HabitLog, HealthLog, Invoice, Journal, KeyResult, RowOf, Table, Task, ViewName } from './types';
+import type { Data, Goal, HabitLog, HealthLog, Invoice, Journal, KeyResult, PlanEvent, RowOf, Table, Task, ViewName } from './types';
 
 type AnyRow = { id: number; _key?: string; [k: string]: any };
 export interface Speed { app_region: string; hosted: boolean; database: string; db_region: string; db_ms: number; total: number }
@@ -36,15 +36,18 @@ export const UI = {
   calMode: 'month' as 'year' | 'month' | 'week', calDate: today(),
   taskFilter: 'today', taskArea: '',
   goalQ: 1,
-  habitYear: new Date().getFullYear(), habitMonth: new Date().getMonth(),
+  habitYear: new Date().getFullYear(), habitMonth: new Date().getMonth(), habitTab: 'habits' as 'habits' | 'health',
+  checkin: '' as '' | 'open',                                // Today's check-in card
+  bizYear: new Date().getFullYear(),                         // Business shows the calendar year, not the year being planned
   finYear: new Date().getFullYear(), finMonth: new Date().getMonth() as number | 'year',
   journalDate: today(),
   speed: null as null | 'checking' | Speed | { error: string },
 };
-const UI_KEEP = ['calMode', 'taskFilter', 'taskArea'] as const;   // remembered between visits
+const UI_KEEP = ['calMode', 'taskFilter', 'taskArea', 'checkin'] as const;   // remembered between visits
 try {
   const saved = JSON.parse(localStorage.getItem('planner.ui') || '{}');
   for (const k of UI_KEEP) if (typeof saved[k] === 'string') (UI as any)[k] = saved[k];
+  if (UI.taskFilter === 'overdue') UI.taskFilter = 'today';   // "Overdue" is now the top of the Today list
 } catch { /* first visit, or storage unavailable */ }
 const saveUI = () => { try { localStorage.setItem('planner.ui', JSON.stringify(Object.fromEntries(UI_KEEP.map(k => [k, UI[k]])))); } catch { /* ignore */ } };
 
@@ -214,8 +217,14 @@ export function upsert<T extends 'journal' | 'health_logs'>(t: T, obj: Partial<R
   enqueue(`${t}:${kid(target)}`, () => api('POST', t, { ...obj, _upsert: 1 }), (srv, last) => adopt(t, target, srv, last));
   return target as RowOf<T>;
 }
-export function patch<T extends Table>(t: T, id: number | string, obj: Partial<RowOf<T>>): RowOf<T> | null {
+/** A to-do moved to another day loses the place it was dragged to in the old day's list. */
+function onMove<T extends Table>(t: T, row: AnyRow, obj: Partial<RowOf<T>>): Partial<RowOf<T>> {
+  const o = obj as AnyRow;
+  return t === 'tasks' && 'due_date' in o && o.due_date !== row.due_date && !('sort' in o) && row.sort != null ? { ...obj, sort: null } : obj;
+}
+export function patch<T extends Table>(t: T, id: number | string, change: Partial<RowOf<T>>): RowOf<T> | null {
   const row = byId(t, id) as AnyRow | undefined; if (!row) return null;
+  const obj = onMove(t, row, change);
   Object.assign(row, obj); refresh();
   enqueue(`${t}:${kid(row)}`, () => api('PUT', `${t}/${row.id}`, sendable(obj)), (srv, last) => last && srv ? merge(row, srv) : false);
   return row as RowOf<T>;
@@ -226,8 +235,9 @@ export function setSetting(k: string, v: string | number | null) {
   enqueue(`settings:${k}`, () => api('POST', 'settings', { key: k, value: v == null ? null : String(v), _upsert: 1 }));
 }
 /** Change fields and offer Undo. */
-export function patchUndo<T extends Table>(t: T, id: number | string, obj: Partial<RowOf<T>>, msg: string) {
+export function patchUndo<T extends Table>(t: T, id: number | string, change: Partial<RowOf<T>>, msg: string) {
   const row = byId(t, id) as AnyRow | undefined; if (!row) return;
+  const obj = onMove(t, row, change);
   const prev = Object.fromEntries(Object.keys(obj).map(k => [k, row[k]])) as Partial<RowOf<T>>;
   patch(t, id, obj);
   toast(msg, { action: 'Undo', onAction: () => patch(t, row.id, prev) });
@@ -257,6 +267,12 @@ export function softDelete(t: Table, id: number | string, label = 'Item') {
     },
   });
 }
+/** Delete at once, with no message: for a row the planner itself made a moment ago. */
+function remove(t: Table, row: AnyRow) {
+  (S.data as any)[t] = rowsOf(t).filter(r => r !== row);
+  refresh();
+  enqueue(`${t}:${kid(row)}`, () => api('DELETE', `${t}/${row.id}`));
+}
 /** Deletes still inside their undo window are sent as the page closes. */
 export function flushDeletes() {
   for (const [row, p] of pendingDeletes) { clearTimeout(p.timer); if (row.id > 0) void fetch(`/api/${p.t}/${row.id}`, { method: 'DELETE', keepalive: true }); }
@@ -267,7 +283,8 @@ export function flushDeletes() {
 /** Vision, word of the year and revenue target are stored per year, e.g. "vision:2027". */
 export const yk = (k: string) => `${k}:${YEAR}`;
 export const ySetting = (k: string) => S.settings[yk(k)] ?? '';
-export const revenueTarget = () => Number(S.settings[yk('revenue_target')]) || Number(S.settings[`revenue_target:${YEAR - 1}`]) || 0;
+/** The revenue target for a year; a year without one carries the previous year's. */
+export const revenueTarget = (y = YEAR) => Number(S.settings[`revenue_target:${y}`]) || Number(S.settings[`revenue_target:${y - 1}`]) || 0;
 export const yearGoals = () => S.data.goals.filter(g => (g.year || YEAR) === YEAR);
 export const inYear = (s?: string | null) => !!s && s.startsWith(String(YEAR));
 export const defaultQuarter = () => inYear(today()) ? quarterOf(today()) : (today() < String(YEAR) ? 1 : 4);
@@ -284,9 +301,26 @@ export function setYear(y: number) {
 }
 
 // ---------------------------------------------------------------- reading the data
-export const taskSort = (a: Task, b: Task) => Number(a.status === 'done') - Number(b.status === 'done') || (a.priority || 2) - (b.priority || 2) || ord(a) - ord(b);
+/** Open before done; then the order you dragged them into; then priority, time of day, and age. */
+export const taskSort = (a: Task, b: Task) =>
+  Number(a.status === 'done') - Number(b.status === 'done')
+  || (a.sort != null && b.sort != null ? a.sort - b.sort : Number(a.sort == null) - Number(b.sort == null))
+  || (a.priority || 2) - (b.priority || 2)
+  || (a.due_time || '~').localeCompare(b.due_time || '~')
+  || ord(a) - ord(b);
 export const tasksOn = (d: string) => S.data.tasks.filter(t => t.due_date === d).sort(taskSort);
-export const eventsOn = (d: string) => S.data.events.filter(e => e.date === d).sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
+const byStart = (a: PlanEvent, b: PlanEvent) => (a.start_time || '').localeCompare(b.start_time || '');
+/** Events on a day, including the ones that repeat onto it. */
+export const eventsOn = (d: string) => S.data.events.filter(e => occursOn(e.date, e.repeat, e.repeat_until, d)).sort(byStart);
+/** Every day from `a` to `b` that has an event. */
+export function eventDays(a: string, b: string) {
+  const days = new Set<string>();
+  for (const e of S.data.events) {
+    if (!e.repeat) { if (e.date >= a && e.date <= b) days.add(e.date); continue; }
+    for (let d = e.date > a ? e.date : a; d <= b; d = addDays(d, 1)) if (occursOn(e.date, e.repeat, e.repeat_until, d)) days.add(d);
+  }
+  return days;
+}
 export const journalFor = (d: string): Partial<Journal> => S.data.journal.find(j => j.date === d) || {};
 export const healthFor = (d: string): Partial<HealthLog> => S.data.health_logs.find(h => h.date === d) || {};
 export const activeHabits = () => S.data.habits.filter(h => !h.archived).sort((a, b) => (a.sort || 0) - (b.sort || 0) || ord(a) - ord(b));
@@ -353,10 +387,35 @@ export function readHash() {
 /** Adds a to-do written in plain words. Returns the new row, or null if there was no title. */
 export function quickCreate(text: string, defDate?: string | null) {
   const p = parseQuick(text); if (!p.title) return null;
-  return create('tasks', { title: p.title, due_date: p.due_date !== undefined ? p.due_date : (defDate || null), priority: p.priority, area: p.area || UI.taskArea || 'Personal' });
+  const due = p.due_date !== undefined ? p.due_date : (defDate || (p.repeat ? today() : null));
+  return create('tasks', { title: p.title, due_date: due, due_time: p.due_time || null, repeat: p.repeat || null, priority: p.priority, area: p.area || UI.taskArea || 'Personal' });
 }
+/** The open to-do that carries a repeating one forward: same title and pattern, made later, due later. A series has at most one. */
+const followUp = (t: Task) => S.data.tasks
+  .filter(x => x !== t && x.status !== 'done' && x.repeat === t.repeat && x.title === t.title && (x.due_date || '') > (t.due_date || '') && ord(x) > ord(t))
+  .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''))[0];
+/**
+ * Ticks a to-do off, or back on. A repeating one stays in the list as done and its next
+ * occurrence is added; un-ticking it takes that occurrence away again.
+ * Returns true when it said so itself (so the caller need not show its own message).
+ */
 export function toggleTask(id: number | string, done: boolean) {
+  const t = byId('tasks', id); if (!t) return false;
   patch('tasks', id, { status: done ? 'done' : 'todo', done_at: done ? today() : null });
+  if (!t.repeat) return false;
+  if (!done) { const next = followUp(t); if (next) remove('tasks', next); return false; }
+  if (followUp(t)) return false;
+  const due = nextDue(t.due_date, t.repeat);
+  create('tasks', { title: t.title, notes: t.notes, due_date: due, due_time: t.due_time, repeat: t.repeat, priority: t.priority, area: t.area, goal_id: t.goal_id });
+  toast(`Done. Next one: ${relDate(due) === fmtDay(due) ? fmtDay(due) : relDate(due).toLowerCase()}`, { action: 'Undo', onAction: () => { toggleTask(t.id, false); } });
+  return true;
+}
+/** Puts a to-do before (or, moving down, after) another one in the same list, and remembers the order. */
+export function reorderTasks(list: Task[], id: number, targetId: number) {
+  const from = list.findIndex(x => x.id === id), to = list.findIndex(x => x.id === targetId);
+  if (from < 0 || to < 0 || from === to) return;
+  const order = [...list]; order.splice(to, 0, order.splice(from, 1)[0]);
+  order.forEach((x, i) => { if (x.sort !== i + 1) patch('tasks', x.id, { sort: i + 1 }); });
 }
 export function toggleHabit(habitId: number | string, date: string) {
   const hid = realId(habitId);

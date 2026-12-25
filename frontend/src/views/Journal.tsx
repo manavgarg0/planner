@@ -17,7 +17,7 @@ export function Journal() {
         {d !== today() ? <button className="btn" data-act="journalNav" data-v="0" onClick={() => journalNav(0)}>Today</button> : null}
       </div></div>
     <div className="grid g3">
-      <div className="card span2"><div className="stack" style={{ gap: 14 }}><JournalFields date={d} /></div><p className="small faint" style={{ marginTop: 12 }}>Saves automatically as you write.</p></div>
+      <div className="card span2"><div className="stack" style={{ gap: 14 }}><JournalFields date={d} /></div></div>
       <div className="card">
         <div className="card-head"><h2>Past entries</h2><span className="badge">{entries.length}</span></div>
         <div className="list">{entries.length ? entries.slice(0, 60).map(j =>

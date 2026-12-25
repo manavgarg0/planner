@@ -12,6 +12,8 @@ export interface FieldDef {
   k: string; label: string;
   type?: 'text' | 'number' | 'date' | 'time' | 'email' | 'tel' | 'textarea' | 'select' | 'seg' | 'area';
   required?: boolean; full?: boolean; big?: boolean; ph?: string; step?: string;
+  /** A word after the label, in the same quiet style as "required". */
+  hint?: string;
   default?: string | number;
   options?: Opt[]; groups?: { label: string; options: Opt[] }[];
   /** Date field with Today / Tomorrow / Next week / No date shortcuts. */
@@ -25,7 +27,7 @@ export function openForm(cfg: FormConfig) { openModal(() => <FormModal {...cfg} 
 function Field({ f, v }: { f: FieldDef; v: unknown }) {
   const val = String(v ?? f.default ?? '');
   const cls = `field ${f.full ? 'full' : ''}`;
-  const label = <>{f.label}{f.required ? <> <i>required</i></> : null}</>;
+  const label = <>{f.label}{f.required ? <> <i>required</i></> : f.hint ? <> <i>{f.hint}</i></> : null}</>;
   if (f.type === 'textarea') {
     return <label className={cls} data-f={f.k}><span className="flabel">{label}</span>
       <textarea name={f.k} data-grow="" placeholder={f.ph} defaultValue={val} ref={el => { if (el) grow(el); }} onInput={e => grow(e.currentTarget)} /></label>;
